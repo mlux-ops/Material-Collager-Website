@@ -15,7 +15,17 @@
 // sections are arranged.
 //
 // Pure where it can be: sheetSchema and fileNewRow take a fetched sheet and
-// return a decision; only fetchSheet and addSheetRow talk to the API.
+// return a decision; only fetchSheet and addSheetRow talk to the API — and,
+// for the import and photo steps, the read-only calls listSheets,
+// fetchSheetWithAttachments, redeemSmartsheetImageUrls and
+// fetchSmartsheetAttachmentUrl. addSheetRow is still the only call that
+// writes to a sheet.
+//
+// The token goes to Smartsheet's API alone: every URL here is built from the
+// fixed API constant, with any id from a sheet or a person encoded as a path
+// part. The image and attachment calls RETURN download URLs (short-lived,
+// on another host); those are fetched by the caller like any other
+// untrusted URL, through app/lib/guarded-fetch.ts and never with this token.
 
 import { normalizeRoomLabel, resolveColumnIds } from "./source.ts";
 import type { SheetColumn, SheetResponse, SheetRow } from "./source.ts";
@@ -168,6 +178,57 @@ export function cellValue(kind: FieldKind, raw: unknown): { value: string | numb
 
 export type SheetWriteOptions = { token: string; sheetId: string; fetchImpl?: typeof fetch };
 
+export type SheetSummary = {
+  id: string;
+  name: string;
+  modifiedAt: string | null;
+  permalink: string | null;
+};
+
+function formatSmartsheetError(status: number, rawBody: string): string {
+  let detail = rawBody.slice(0, 300).trim();
+  try {
+    const parsed = JSON.parse(rawBody) as { message?: string; errorCode?: number };
+    if (parsed?.message) {
+      detail = parsed.errorCode ? `${parsed.message} (code ${parsed.errorCode})` : parsed.message;
+    }
+  } catch {
+    // Non-JSON response body — keep truncated raw text.
+  }
+  if (status === 401) {
+    return `Smartsheet rejected SMARTSHEET_ACCESS_TOKEN (HTTP 401: ${detail || "Invalid access token"}). Generate a valid Personal Access Token in Smartsheet (Account → Apps & Integrations → API Access) and update SMARTSHEET_ACCESS_TOKEN.`;
+  }
+  return `Smartsheet request failed with HTTP ${status}: ${detail}`;
+}
+
+export async function listSheets({
+  token,
+  fetchImpl = fetch,
+}: {
+  token: string;
+  fetchImpl?: typeof fetch;
+}): Promise<SheetSummary[]> {
+  const response = await fetchImpl(`${API}/sheets?includeAll=true`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!response.ok) {
+    const body = await response.text().catch(() => "");
+    throw new Error(formatSmartsheetError(response.status, body));
+  }
+  const payload = (await response.json()) as {
+    data?: Array<{ id?: number | string; name?: string; modifiedAt?: string; permalink?: string }>;
+  };
+  return (payload.data ?? [])
+    .filter((entry) => entry.id !== undefined && entry.id !== null)
+    .map((entry) => ({
+      id: String(entry.id),
+      name: String(entry.name ?? `Sheet ${entry.id}`).trim() || `Sheet ${entry.id}`,
+      modifiedAt: typeof entry.modifiedAt === "string" ? entry.modifiedAt : null,
+      permalink: typeof entry.permalink === "string" ? entry.permalink : null,
+    }))
+    .sort((left, right) => (right.modifiedAt ?? "").localeCompare(left.modifiedAt ?? "") || left.name.localeCompare(right.name));
+}
+
 export async function fetchSheet({ token, sheetId, fetchImpl = fetch }: SheetWriteOptions): Promise<SheetResponse> {
   const response = await fetchImpl(`${API}/sheets/${encodeURIComponent(sheetId)}?pageSize=10000`, {
     headers: { Authorization: `Bearer ${token}` },
@@ -177,6 +238,86 @@ export async function fetchSheet({ token, sheetId, fetchImpl = fetch }: SheetWri
     throw new Error(`Smartsheet request failed with HTTP ${response.status}: ${body.slice(0, 300)}`);
   }
   return (await response.json()) as SheetResponse;
+}
+
+// The sheet as fetchSheet reads it, plus each row's attachments — the photos a
+// person attached to a row rather than linked from it. Read-only, like
+// fetchSheet.
+export async function fetchSheetWithAttachments({
+  token,
+  sheetId,
+  fetchImpl = fetch,
+}: SheetWriteOptions): Promise<SheetResponse> {
+  const response = await fetchImpl(
+    `${API}/sheets/${encodeURIComponent(sheetId)}?include=attachments&pageSize=10000`,
+    { headers: { Authorization: `Bearer ${token}` } },
+  );
+  if (!response.ok) {
+    const body = await response.text().catch(() => "");
+    throw new Error(formatSmartsheetError(response.status, body));
+  }
+  return (await response.json()) as SheetResponse;
+}
+
+const IMAGE_URLS_BATCH_SIZE = 100;
+
+/**
+ * Redeems Smartsheet embedded `cell.image.id` tokens into temporary signed
+ * download URLs via `POST /2.0/imageurls` (up to 100 IDs per call).
+ */
+export async function redeemSmartsheetImageUrls({
+  token,
+  imageIds,
+  fetchImpl = fetch,
+}: {
+  token: string;
+  imageIds: string[];
+  fetchImpl?: typeof fetch;
+}): Promise<Map<string, string>> {
+  const unique = [...new Set(imageIds.map((id) => id.trim()).filter(Boolean))];
+  const resolved = new Map<string, string>();
+  for (let i = 0; i < unique.length; i += IMAGE_URLS_BATCH_SIZE) {
+    const chunk = unique.slice(i, i + IMAGE_URLS_BATCH_SIZE);
+    const response = await fetchImpl(`${API}/imageurls`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(chunk.map((imageId) => ({ imageId }))),
+    });
+    if (!response.ok) {
+      const body = await response.text().catch(() => "");
+      throw new Error(formatSmartsheetError(response.status, body));
+    }
+    const payload = (await response.json()) as {
+      imageUrls?: Array<{ imageId?: string; url?: string }>;
+    };
+    for (const entry of payload.imageUrls ?? []) {
+      if (entry.imageId && entry.url) {
+        resolved.set(String(entry.imageId), String(entry.url));
+      }
+    }
+  }
+  return resolved;
+}
+
+export async function fetchSmartsheetAttachmentUrl({
+  token,
+  sheetId,
+  attachmentId,
+  fetchImpl = fetch,
+}: SheetWriteOptions & { attachmentId: string }): Promise<string | null> {
+  const response = await fetchImpl(
+    `${API}/sheets/${encodeURIComponent(sheetId)}/attachments/${encodeURIComponent(attachmentId)}`,
+    { headers: { Authorization: `Bearer ${token}` } },
+  );
+  if (!response.ok) {
+    await response.body?.cancel();
+    return null;
+  }
+  const payload = (await response.json()) as { url?: string };
+  return typeof payload.url === "string" && payload.url.trim() ? payload.url.trim() : null;
 }
 
 export type AddedRow = { rowId: string; rowNumber: number | null; placement: Placement };
