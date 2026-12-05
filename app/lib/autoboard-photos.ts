@@ -18,7 +18,16 @@ import {
   isImageContentType,
   isLowResolution,
 } from "./autoboard/photo-sources.ts";
+import {
+  fetchSheetWithAttachments,
+  fetchSmartsheetAttachmentUrl,
+  redeemSmartsheetImageUrls,
+} from "./autoboard/sheet-write.ts";
+import { extractSmartsheetRowImageRefs, type SmartsheetRowImageRef } from "./autoboard/source.ts";
+import type { LibraryRow } from "./autoboard/types.ts";
 import { fetchPublic, readCapped } from "./guarded-fetch.ts";
+import { resolveOpenAIKey } from "./openai-server.ts";
+import { findReferenceMatches } from "./reference-matches.ts";
 
 export type PhotoStatus = "candidate" | "selected" | "rejected";
 
@@ -340,6 +349,75 @@ export async function getPhotoObject(photoId: string) {
   return object ? { object, contentType: row.content_type } : null;
 }
 
+// For a duplicated board: each source row's photos, status included, copied
+// onto its clone. The records are copied, not the bytes, so the clone points
+// at the same R2 object; deletePhoto and deleteProjectPhotos account for that.
+export async function cloneRowPhotos(
+  projectId: string,
+  rowIdPairs: { fromRowId: string; toRowId: string }[],
+): Promise<number> {
+  if (!rowIdPairs.length) return 0;
+  const DB = await ensurePhotoStorage();
+  const sourceIds = [...new Set(rowIdPairs.map((pair) => pair.fromRowId))];
+  const placeholders = sourceIds.map(() => "?").join(", ");
+  const existing = await DB.prepare(
+    `SELECT * FROM autoboard_photos WHERE project_id = ? AND row_id IN (${placeholders}) ORDER BY created_at`,
+  )
+    .bind(projectId, ...sourceIds)
+    .all<PhotoRow>();
+
+  if (!existing.results.length) return 0;
+  const bySource = new Map<string, PhotoRow[]>();
+  for (const photo of existing.results) {
+    if (!bySource.has(photo.row_id)) bySource.set(photo.row_id, []);
+    bySource.get(photo.row_id)!.push(photo);
+  }
+
+  const now = Date.now();
+  const statements: D1PreparedStatement[] = [];
+  let offset = 0;
+  for (const { fromRowId, toRowId } of rowIdPairs) {
+    for (const src of bySource.get(fromRowId) ?? []) {
+      const id = `photo-${crypto.randomUUID()}`;
+      offset += 1;
+      statements.push(
+        DB.prepare(
+          `INSERT OR IGNORE INTO autoboard_photos
+             (id, project_id, row_id, r2_key, source, source_url, content_type, bytes, width, height, sha256, status, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(
+          id,
+          projectId,
+          toRowId,
+          src.r2_key,
+          src.source,
+          src.source_url,
+          src.content_type,
+          src.bytes,
+          src.width,
+          src.height,
+          src.sha256,
+          src.status,
+          now + offset,
+        ),
+      );
+    }
+  }
+  if (statements.length) await DB.batch(statements);
+  return statements.length;
+}
+
+
+// Duplicated boards share an R2 object across the cloned photo records
+// (cloneRowPhotos copies the record, not the bytes), so an object is deleted
+// only when no other record anywhere still references it.
+async function r2KeyStillReferenced(DB: D1Database, r2Key: string, photoId: string): Promise<boolean> {
+  const other = await DB.prepare("SELECT id FROM autoboard_photos WHERE r2_key = ? AND id != ? LIMIT 1")
+    .bind(r2Key, photoId)
+    .first<{ id: string }>();
+  return Boolean(other);
+}
+
 export async function deletePhoto(photoId: string): Promise<boolean> {
   const DB = await ensurePhotoStorage();
   const row = await DB.prepare("SELECT r2_key FROM autoboard_photos WHERE id = ?")
@@ -348,17 +426,440 @@ export async function deletePhoto(photoId: string): Promise<boolean> {
   if (!row) return false;
   // R2 first: a delete that fails here must not leave a D1 row pointing at an
   // object nobody can reach, and an orphaned object is the cheaper mistake.
-  await bucket().delete(row.r2_key);
+  if (!(await r2KeyStillReferenced(DB, row.r2_key, photoId))) await bucket().delete(row.r2_key);
   await DB.prepare("DELETE FROM autoboard_photos WHERE id = ?").bind(photoId).run();
   return true;
 }
 
+// Returns how many photo records the project had, as before. Only the objects
+// no other project's records reference are deleted: clones are made within a
+// project today, but a shared object must survive whoever else holds it.
 export async function deleteProjectPhotos(projectId: string): Promise<number> {
   const DB = await ensurePhotoStorage();
   const result = await DB.prepare("SELECT id, r2_key FROM autoboard_photos WHERE project_id = ?")
     .bind(projectId)
     .all<{ id: string; r2_key: string }>();
-  for (const row of result.results) await bucket().delete(row.r2_key);
+  const keys = await DB.prepare(
+    `SELECT DISTINCT r2_key FROM autoboard_photos AS mine
+      WHERE mine.project_id = ?
+        AND NOT EXISTS (SELECT 1 FROM autoboard_photos AS other WHERE other.r2_key = mine.r2_key AND other.project_id != ?)`,
+  )
+    .bind(projectId, projectId)
+    .all<{ r2_key: string }>();
+  for (const row of keys.results) await bucket().delete(row.r2_key);
   await DB.prepare("DELETE FROM autoboard_photos WHERE project_id = ?").bind(projectId).run();
   return result.results.length;
+}
+
+function bestCandidate(rows: PhotoRow[]): PhotoRow | undefined {
+  return rows
+    .filter((row) => row.status === "candidate")
+    .sort((a, b) => {
+      const aHiRes = isLowResolution(a.width, a.height) ? 0 : 1;
+      const bHiRes = isLowResolution(b.width, b.height) ? 0 : 1;
+      if (bHiRes !== aHiRes) return bHiRes - aHiRes;
+      const areaDiff = b.width * b.height - a.width * a.height;
+      if (areaDiff !== 0) return areaDiff;
+      return a.created_at - b.created_at;
+    })[0];
+}
+
+/**
+ * Selects the row's best candidate photo, but only for a row that has no
+ * selected photo: an existing selection is a person's choice and is never
+ * replaced, and a rejected photo is never a candidate. Higher resolution
+ * wins, then the larger image, then the earlier one.
+ *
+ * The write is one conditional UPDATE, so a person selecting a photo while an
+ * autofill runs keeps theirs: the UPDATE matches nothing once a selection
+ * exists. `selectedNow` says whether THIS call made the selection.
+ */
+export async function selectBestPhotoForRow(
+  projectId: string,
+  rowId: string,
+): Promise<{ photo: ProjectPhoto | null; selectedNow: boolean }> {
+  const DB = await ensurePhotoStorage();
+  const result = await DB.prepare(
+    "SELECT * FROM autoboard_photos WHERE project_id = ? AND row_id = ? ORDER BY created_at",
+  )
+    .bind(projectId, rowId)
+    .all<PhotoRow>();
+  const existingSelected = result.results.find((row) => row.status === "selected");
+  if (existingSelected) return { photo: publicPhoto(existingSelected), selectedNow: false };
+
+  const best = bestCandidate(result.results);
+  if (!best) return { photo: null, selectedNow: false };
+
+  const update = await DB.prepare(
+    `UPDATE autoboard_photos SET status = 'selected'
+      WHERE id = ? AND status = 'candidate'
+        AND NOT EXISTS (
+          SELECT 1 FROM autoboard_photos WHERE project_id = ? AND row_id = ? AND status = 'selected'
+        )`,
+  )
+    .bind(best.id, projectId, rowId)
+    .run();
+  if (Number(update.meta?.changes ?? 0) > 0) {
+    return { photo: publicPhoto({ ...best, status: "selected" }), selectedNow: true };
+  }
+  const now = await DB.prepare(
+    "SELECT * FROM autoboard_photos WHERE project_id = ? AND row_id = ? AND status = 'selected' ORDER BY created_at LIMIT 1",
+  )
+    .bind(projectId, rowId)
+    .first<PhotoRow>();
+  return { photo: now ? publicPhoto(now) : null, selectedNow: false };
+}
+
+// An ingest is only progress if what it stored can be used: storePhoto hands
+// back the existing record for bytes it has seen before, and that record may
+// be one a person rejected.
+async function ingestUsable(projectId: string, rowId: string, url: string): Promise<boolean> {
+  const photo = await ingestPhotoFromUrl(projectId, rowId, url);
+  return photo.status !== "rejected";
+}
+
+/**
+ * How many rows one sync call works through. A Worker invocation has a fixed
+ * subrequest budget (1,000), so a sheet of a few hundred rows is synced over
+ * several calls rather than one that runs out part-way.
+ *
+ * The worst case for one call, every source on every row failing slowly:
+ * - 2 Smartsheet requests: the sheet read, and one /2.0/imageurls POST for at
+ *   most ROWS × SOURCES_PER_TIER = 20 image ids.
+ * - Per row, at most 6 guarded downloads (2 signed cell-image URLs, 2 direct
+ *   links, 2 attachments), each up to 1 + MAX_REDIRECTS = 6 hops, plus 2
+ *   attachment lookups: 6 × 6 + 2 = 38 requests.
+ * - Per row, at most 11 D1/R2 calls: a dedupe SELECT for each of up to 5
+ *   downloads that turn out to be a photo a person rejected; SELECT, R2 put
+ *   and INSERT for the photo that lands; SELECT, UPDATE and re-SELECT to
+ *   select it. Plus about 10 for the whole call (schema, project and
+ *   selection reads, the token).
+ * At 10 rows that is 2 + 10 × 38 + 10 × 11 + 10 ≈ 502, about half the
+ * budget; at 20 it was ≈ 992, at the limit. A typical row costs 1–2 requests.
+ */
+export const SMARTSHEET_SYNC_ROWS_PER_CALL = 10;
+const SMARTSHEET_DOWNLOAD_CONCURRENCY = 4;
+const SOURCES_PER_TIER = 2;
+
+export type SmartsheetPhotoSyncResult = {
+  /** Rows this call looked at, including ones with nothing to fetch. */
+  checkedRows: number;
+  /** Rows that gained at least one usable photo. */
+  syncedRows: number;
+  /** Rows this call selected a photo for (autoSelect only). */
+  selectedRows: number;
+  ingestedPhotos: number;
+  /**
+   * Rows not reached yet, in order. Empty when the sync is done. The caller
+   * passes this back as the next call's target rows until it comes back
+   * empty; a row that was attempted and failed is not in it, so the loop ends.
+   */
+  remainingRowIds: string[];
+};
+
+/**
+ * Pulls embedded Smartsheet cell images (`cell.image.id` via `/2.0/imageurls`),
+ * direct `Image` column URLs, and row image attachments for a project's rows.
+ *
+ * The token is used only for Smartsheet's own API (sheet-write.ts). The
+ * download URLs Smartsheet returns, like any URL in a cell, are fetched through
+ * the SSRF guard with no credentials at all.
+ *
+ * `projectRowIds` is every row the project has; `targetRowIds`, when given, is
+ * the cursor from a previous call (its `remainingRowIds`) or a person's choice
+ * of rows, and is narrowed to the project's rows. Rows that already have a
+ * selected photo are skipped and cost nothing.
+ */
+export async function syncSmartsheetPhotosForProject({
+  projectId,
+  sheetId,
+  token,
+  projectRowIds,
+  targetRowIds,
+  autoSelect = true,
+  fetchImpl,
+}: {
+  projectId: string;
+  sheetId: string;
+  token: string;
+  projectRowIds: string[];
+  targetRowIds?: string[];
+  autoSelect?: boolean;
+  fetchImpl?: typeof fetch;
+}): Promise<SmartsheetPhotoSyncResult> {
+  const empty: SmartsheetPhotoSyncResult = {
+    checkedRows: 0,
+    syncedRows: 0,
+    selectedRows: 0,
+    ingestedPhotos: 0,
+    remainingRowIds: [],
+  };
+  if (!sheetId.trim()) return empty;
+  const known = new Set(projectRowIds);
+  const queue = [
+    ...new Set((targetRowIds ?? projectRowIds).map((id) => String(id).trim()).filter((id) => known.has(id))),
+  ];
+  if (!queue.length) return empty;
+
+  const alreadySelected = await selectedImagesByRow(projectId);
+  const sheet = await fetchSheetWithAttachments({ token, sheetId, ...(fetchImpl ? { fetchImpl } : {}) });
+  const refsByRow = new Map(extractSmartsheetRowImageRefs(sheet, queue).map((entry) => [entry.rowId, entry]));
+
+  // Walk the queue until this call's share of real work is found; rows with
+  // nothing to fetch are consumed on the way at no cost.
+  const work: SmartsheetRowImageRef[] = [];
+  let consumed = 0;
+  while (consumed < queue.length && work.length < SMARTSHEET_SYNC_ROWS_PER_CALL) {
+    const rowId = queue[consumed];
+    consumed += 1;
+    const refs = refsByRow.get(rowId);
+    if (!refs || alreadySelected.get(rowId)?.length) continue;
+    work.push(refs);
+  }
+  const remainingRowIds = queue.slice(consumed);
+  if (!work.length) return { ...empty, checkedRows: consumed, remainingRowIds };
+
+  // At most SOURCES_PER_TIER ids per row, so one call redeems at most
+  // SMARTSHEET_SYNC_ROWS_PER_CALL * SOURCES_PER_TIER ids: a single POST.
+  const cellImageIds = work.flatMap((entry) => entry.cellImageIds.slice(0, SOURCES_PER_TIER));
+  let signedByImageId = new Map<string, string>();
+  if (cellImageIds.length) {
+    try {
+      signedByImageId = await redeemSmartsheetImageUrls({ token, imageIds: cellImageIds, ...(fetchImpl ? { fetchImpl } : {}) });
+    } catch {
+      // The other two tiers can still find a photo for these rows.
+    }
+  }
+
+  let syncedRows = 0;
+  let selectedRows = 0;
+  let ingestedPhotos = 0;
+  let cursor = 0;
+
+  const syncRow = async (entry: SmartsheetRowImageRef) => {
+    let found = false;
+    // 1. Embedded Smartsheet cell images (highest fidelity: pasted directly in Image cell)
+    for (const imageId of entry.cellImageIds.slice(0, SOURCES_PER_TIER)) {
+      const signedUrl = signedByImageId.get(imageId);
+      if (!signedUrl) continue;
+      try {
+        if (await ingestUsable(projectId, entry.rowId, signedUrl)) {
+          found = true;
+          break;
+        }
+      } catch {
+        // Try next image source for this row.
+      }
+    }
+    // 2. Direct https:// URLs in an Image column
+    if (!found) {
+      for (const directUrl of entry.directUrls.slice(0, SOURCES_PER_TIER)) {
+        try {
+          if (await ingestUsable(projectId, entry.rowId, directUrl)) {
+            found = true;
+            break;
+          }
+        } catch {
+          // Continue to attachments if direct URL failed.
+        }
+      }
+    }
+    // 3. Row-level image file attachments
+    if (!found) {
+      for (const attachmentId of entry.attachmentIds.slice(0, SOURCES_PER_TIER)) {
+        try {
+          const attachmentUrl = await fetchSmartsheetAttachmentUrl({
+            token,
+            sheetId,
+            attachmentId,
+            ...(fetchImpl ? { fetchImpl } : {}),
+          });
+          if (!attachmentUrl) continue;
+          if (await ingestUsable(projectId, entry.rowId, attachmentUrl)) {
+            found = true;
+            break;
+          }
+        } catch {
+          // Skip unreadable attachment.
+        }
+      }
+    }
+    if (!found) return;
+    syncedRows += 1;
+    ingestedPhotos += 1;
+    if (autoSelect) {
+      const { selectedNow } = await selectBestPhotoForRow(projectId, entry.rowId);
+      if (selectedNow) selectedRows += 1;
+    }
+  };
+
+  const workers = Array.from({ length: Math.min(SMARTSHEET_DOWNLOAD_CONCURRENCY, work.length) }, async () => {
+    while (cursor < work.length) {
+      const entry = work[cursor];
+      cursor += 1;
+      await syncRow(entry);
+    }
+  });
+  await Promise.all(workers);
+
+  return { checkedRows: consumed, syncedRows, selectedRows, ingestedPhotos, remainingRowIds };
+}
+
+// A reference cell as a URL worth fetching. An http:// link is retried as
+// https:// (the guard refuses plain http), and the rewritten URL still goes
+// through assertFetchableUrl in discoverPhotoUrls like any other; a PDF spec
+// sheet is not a photo.
+export function normalizeCandidateReferenceUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (/\.pdf(?:$|[?#])/i.test(trimmed)) return "";
+  if (/^http:\/\//i.test(trimmed)) return trimmed.replace(/^http:\/\//i, "https://");
+  if (/^https:\/\//i.test(trimmed)) return trimmed;
+  return "";
+}
+
+export type RowAutofillResult = {
+  status: "already_selected" | "selected_existing" | "autofilled" | "candidates_added" | "none_found";
+  sourceUsed: "existing" | "reference_url" | "web_search" | null;
+  photo: ProjectPhoto | null;
+  ingestedCount: number;
+  /** True only when a paid OpenAI web-search request was sent for this row. */
+  webSearchIssued: boolean;
+  /** Why the reference link gave no photo, when it was tried and failed. */
+  referenceError: string | null;
+  /** Why web search gave no photo, when it was asked for and failed. */
+  webSearchError: string | null;
+};
+
+const MISSING_KEY_FOR_SEARCH =
+  "Web search needs an OpenAI API key, and none is configured on this deployment.";
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Photo autofill for a single row, after the Smartsheet sync:
+ * 1. A row that already has a selected photo is left alone. With `autoSelect`,
+ *    an existing candidate is promoted.
+ * 2. The row's own reference link: the image itself, or the OpenGraph /
+ *    JSON-LD / direct images of the product page it points at.
+ * 3. Only when `useWebSearch` is exactly true: a PAID OpenAI web search for
+ *    the item name and SKU (reference-matches.ts). Off by default; nothing
+ *    else in the app turns it on.
+ */
+export async function autofillProjectRowPhoto({
+  projectId,
+  row,
+  role,
+  autoSelect = true,
+  useWebSearch = false,
+  apiKey,
+}: {
+  projectId: string;
+  row: LibraryRow;
+  role?: string;
+  autoSelect?: boolean;
+  useWebSearch?: boolean;
+  apiKey?: string;
+}): Promise<RowAutofillResult> {
+  const DB = await ensurePhotoStorage();
+  const existing = await DB.prepare(
+    "SELECT * FROM autoboard_photos WHERE project_id = ? AND row_id = ? ORDER BY created_at",
+  )
+    .bind(projectId, row.rowId)
+    .all<PhotoRow>();
+  const base = { webSearchIssued: false, referenceError: null, webSearchError: null };
+
+  const selectedAlready = existing.results.find((entry) => entry.status === "selected");
+  if (selectedAlready) {
+    return { ...base, status: "already_selected", sourceUsed: "existing", photo: publicPhoto(selectedAlready), ingestedCount: 0 };
+  }
+
+  if (autoSelect && existing.results.some((entry) => entry.status === "candidate")) {
+    const { photo, selectedNow } = await selectBestPhotoForRow(projectId, row.rowId);
+    if (photo) {
+      return { ...base, status: selectedNow ? "selected_existing" : "already_selected", sourceUsed: "existing", photo, ingestedCount: 0 };
+    }
+  }
+
+  let ingestedCount = 0;
+  let sourceUsed: "reference_url" | "web_search" | null = null;
+  let referenceError: string | null = null;
+  let webSearchError: string | null = null;
+  let webSearchIssued = false;
+
+  // Tier 2: the row's own reference / product URL.
+  const referenceUrl = normalizeCandidateReferenceUrl(row.reference ?? "");
+  if (referenceUrl) {
+    try {
+      const discovered = await discoverPhotoUrls(referenceUrl);
+      const targets = discovered.kind === "image" ? discovered.urls.slice(0, 1) : discovered.urls.slice(0, 2);
+      let count = 0;
+      let firstError: string | null = null;
+      for (const candidateUrl of targets) {
+        try {
+          if (await ingestUsable(projectId, row.rowId, candidateUrl)) count += 1;
+        } catch (error) {
+          firstError ??= errorText(error);
+        }
+      }
+      if (count > 0) {
+        ingestedCount += count;
+        sourceUsed = "reference_url";
+      } else {
+        referenceError = firstError ?? "The reference link gave no usable photo.";
+      }
+    } catch (error) {
+      referenceError = errorText(error);
+    }
+  }
+
+  // Tier 3: paid web search, only when asked for in so many words.
+  if (ingestedCount === 0 && useWebSearch === true) {
+    const query = [row.itemName.trim(), row.sku.trim()].filter(Boolean).join(" ");
+    let key: string | null = null;
+    if (!query) {
+      webSearchError = "This row has no item name or SKU to search for.";
+    } else {
+      try {
+        key = resolveOpenAIKey(apiKey);
+      } catch {
+        webSearchError = MISSING_KEY_FOR_SEARCH;
+      }
+    }
+    if (query && key) {
+      // From here the request is on its way to OpenAI and may be billed,
+      // whatever happens next.
+      webSearchIssued = true;
+      try {
+        const matches = await findReferenceMatches({ query, itemType: role || undefined, apiKey: key });
+        const urls = matches.map((candidate) => candidate.imageUrl.trim()).filter((url) => /^https:\/\//i.test(url));
+        let count = 0;
+        for (const imageUrl of urls.slice(0, 2)) {
+          try {
+            if (await ingestUsable(projectId, row.rowId, imageUrl)) count += 1;
+          } catch (error) {
+            webSearchError ??= errorText(error);
+          }
+        }
+        if (count > 0) {
+          ingestedCount += count;
+          sourceUsed = "web_search";
+          webSearchError = null;
+        } else {
+          webSearchError ??= "Web search found no usable product photo for this item.";
+        }
+      } catch (error) {
+        webSearchError = errorText(error);
+      }
+    }
+  }
+
+  const result = { webSearchIssued, referenceError, webSearchError, sourceUsed, ingestedCount };
+  if (ingestedCount > 0 && autoSelect) {
+    const { photo, selectedNow } = await selectBestPhotoForRow(projectId, row.rowId);
+    return { ...result, status: selectedNow ? "autofilled" : "candidates_added", photo: selectedNow ? photo : null };
+  }
+  return { ...result, status: ingestedCount > 0 ? "candidates_added" : "none_found", photo: null };
 }
