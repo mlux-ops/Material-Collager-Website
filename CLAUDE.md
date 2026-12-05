@@ -29,7 +29,7 @@ Node 22.13+ required (`engines` in `package.json`).
 ### Tests
 
 `npm run test:transitions` is misnamed: its glob is `tests/*.test.mjs`, so it runs
-the **entire** suite (1,360 tests), not just transitions. Use it as the run-all.
+the **entire** suite (1,371 tests), not just transitions. Use it as the run-all.
 
 Individual suites:
 
@@ -148,7 +148,12 @@ A render is recorded before it is paid for: `pending`, then `candidate` when the
 image lands, or kept as `failed` when the image API may have been reached and no
 image came back (only `neverReachedImageApi` deletes the row). Both live in the
 existing `status` column — no schema change — and neither offers an image, a
-pick or a layout source. A requested quality is saved to the board first
+pick or a layout source. A `pending` row older than `PENDING_RENDER_STALE_MS`
+(15 minutes, three times one image-edit attempt's ceiling, since a render makes
+one attempt) is reported as `failed` when it is read, so a render whose Worker
+died can be deleted; the D1 row stays `pending`, so a late image still lands as
+a `candidate`. The DELETE route answers 409 for a younger `pending` row and
+deletes nothing. A requested quality is saved to the board first
 (`renderProjectBoard`), so the render is current when it lands. Every render —
 a drawer's, or each board of an overview batch — and every hand-off first awaits
 `flushBoardSaves` (`app/lib/board-save-registry.ts`); a board whose edits could

@@ -25,6 +25,19 @@
 // neverReachedImageApi) removes the row. A row left `pending` is either still
 // in flight or its Worker died mid-render. No status but candidate, picked and
 // approved has an image.
+//
+// A dead render's row would stay `pending` for ever, so a `pending` row older
+// than PENDING_RENDER_STALE_MS is PRESENTED as `failed`, with no image, by
+// publicRender. Nothing writes that: the row in D1 stays `pending`. The
+// landing UPDATE below only matches a `pending` row, so if `failed` were
+// stored, a paid image that came back late would match nothing and be deleted
+// from R2. Derived on read, a late image still lands as a `candidate`. The
+// cutoff is three times one image-edit attempt's wall-clock ceiling
+// (IMAGE_EDIT_TIMEOUT_MS): the generate route makes exactly one attempt per
+// render and this path never sends `timeoutMs`, so a live render cannot stay
+// `pending` much past one ceiling. deleteSettledRender, which the DELETE
+// route uses, refuses a `pending` row younger than the cutoff, so a render
+// still in flight cannot have its record removed from under it.
 
 import { env } from "cloudflare:workers";
 import { DEFAULT_VARIANTS, boardPayload, type Variant } from "./autoboard/variants.ts";
@@ -32,6 +45,7 @@ import { boardForRender, renderOptionsHash, resolveRenderOptions, selectionHash 
 import { decodeGeneratedImage } from "./generated-image.ts";
 import type { Board } from "./autoboard/types.ts";
 import { getPhotoObject } from "./autoboard-photos.ts";
+import { IMAGE_EDIT_TIMEOUT_MS } from "./image-edit.ts";
 
 export type RenderKind = "draft" | "confirm" | "final";
 export type RenderStatus = "candidate" | "picked" | "approved" | "pending" | "failed";
@@ -125,15 +139,34 @@ function hasImage(status: RenderStatus): boolean {
   return IMAGE_STATUSES.has(status);
 }
 
-export function publicRender(row: RenderRow): BoardRender {
+/**
+ * How long a render may stay `pending` before it is presented as `failed`:
+ * three times one upstream attempt's wall-clock ceiling. See the header.
+ */
+export const PENDING_RENDER_STALE_MS = 3 * IMAGE_EDIT_TIMEOUT_MS;
+
+// The one place the cutoff is applied, so a row presented as `failed` can
+// always be deleted and one presented as `pending` never can. Stale means MORE
+// than the cutoff old: a row exactly at it is still pending.
+function isStalePending(row: { status: RenderStatus; created_at: number }, now: number): boolean {
+  return row.status === "pending" && now - row.created_at > PENDING_RENDER_STALE_MS;
+}
+
+/**
+ * `now` is the clock a `pending` row's age is judged against. Pass it
+ * explicitly when mapping a list (one `now` per listing): `rows.map(publicRender)`
+ * would hand the array index in as the clock.
+ */
+export function publicRender(row: RenderRow, now: number = Date.now()): BoardRender {
+  const status: RenderStatus = isStalePending(row, now) ? "failed" : row.status;
   return {
     id: row.id,
     projectId: row.project_id,
     boardId: row.board_id,
     kind: row.kind,
     variant: row.variant,
-    status: row.status,
-    hasImage: hasImage(row.status),
+    status,
+    hasImage: hasImage(status),
     selectionHash: row.selection_hash,
     renderOptionsHash: row.render_options_hash,
     quality: row.quality,
@@ -444,14 +477,15 @@ async function settleFailedRender(DB: D1Database, id: string, neverSent: boolean
   }
 }
 
-export async function listRenders(projectId: string): Promise<BoardRender[]> {
+// `now` is a parameter so a test can judge ages against a fixed clock.
+export async function listRenders(projectId: string, now: number = Date.now()): Promise<BoardRender[]> {
   const DB = await ensureRenderStorage();
   const result = await DB.prepare(
     "SELECT * FROM autoboard_renders WHERE project_id = ? ORDER BY board_id, created_at DESC",
   )
     .bind(projectId)
     .all<RenderRow>();
-  return result.results.map(publicRender);
+  return result.results.map((row) => publicRender(row, now));
 }
 
 const STATUSES = new Set<RenderStatus>(["candidate", "picked", "approved"]);
@@ -518,6 +552,26 @@ export async function deleteRender(renderId: string): Promise<boolean> {
   await bucket().delete(row.r2_key);
   await DB.prepare("DELETE FROM autoboard_renders WHERE id = ?").bind(renderId).run();
   return true;
+}
+
+export type SettledDeleteOutcome = "deleted" | "missing" | "in_flight";
+
+/**
+ * Deletes a render the way deleteRender does, except that a `pending` row
+ * younger than PENDING_RENDER_STALE_MS is refused (`in_flight`) and nothing is
+ * deleted: its render may still land. A `pending` row past the cutoff is the
+ * one publicRender presents as `failed`, and it is deleted like any other.
+ */
+export async function deleteSettledRender(renderId: string, now: number = Date.now()): Promise<SettledDeleteOutcome> {
+  const DB = await ensureRenderStorage();
+  const row = await DB.prepare("SELECT r2_key, status, created_at FROM autoboard_renders WHERE id = ?")
+    .bind(renderId)
+    .first<{ r2_key: string; status: RenderStatus; created_at: number }>();
+  if (!row) return "missing";
+  if (row.status === "pending" && !isStalePending(row, now)) return "in_flight";
+  await bucket().delete(row.r2_key);
+  await DB.prepare("DELETE FROM autoboard_renders WHERE id = ?").bind(renderId).run();
+  return "deleted";
 }
 
 export async function deleteProjectRenders(projectId: string): Promise<void> {

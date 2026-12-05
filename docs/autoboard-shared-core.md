@@ -851,6 +851,24 @@ and neither has an image: `renderDisplayState` (`app/lib/review-board-renders.ts
 shows them as "Rendering…" and "Failed — may have been billed", and no surface
 offers one as an image, a pick or a layout source.
 
+A Worker that dies mid-render leaves its row `pending` for good, and the page
+would show it as "Rendering…" with no way to remove it. So a `pending` row older
+than `PENDING_RENDER_STALE_MS` is reported as `failed`, with no image, wherever
+rows become `BoardRender` (`publicRender`), and the page then offers Delete as
+it does for any failed record. The cutoff is 15 minutes: three times
+`IMAGE_EDIT_TIMEOUT_MS`, one upstream attempt's wall-clock ceiling. The generate
+route makes exactly one attempt per render, and this path never sends
+`timeoutMs`, so a live render cannot stay `pending` much past one ceiling. The
+rule is applied when a row is read, never written: the row in D1 stays
+`pending`. The landing statement only turns a `pending` row into a `candidate`,
+so if `failed` were stored, a paid image that came back late would match nothing
+and be deleted from R2; as it is, a late image still lands. The DELETE route
+(`deleteSettledRender`) refuses a `pending` row younger than the cutoff with
+HTTP 409 and deletes nothing, so a render still in flight cannot lose its record.
+The page reads the render list when a project opens and after each change, and
+does not poll, so a row that passes the cutoff while the page is open shows as
+failed at the next reload.
+
 A requested **quality is saved to the board, not passed as an override**
 (`renderProjectBoard` in `autoboard-projects.ts`). When it changes the quality
 the board would render that stage at, it is saved first — a failed save throws
@@ -890,7 +908,7 @@ in a render body, and no paid search from the import.
 | `GET …/boards/[boardId]/renders` | That board's renders |
 | `GET /api/autoboard/projects/[id]/renders` | Every render in the project, one request |
 | `PATCH /api/autoboard/renders/[renderId]` | `{status}` — candidate / picked / approved; a pending or failed render cannot be picked |
-| `DELETE /api/autoboard/renders/[renderId]` | Remove from D1 and R2 |
+| `DELETE /api/autoboard/renders/[renderId]` | Remove from D1 and R2; 409 for a `pending` render younger than 15 minutes |
 | `GET /api/autoboard/renders/[renderId]/image` | The bytes, `private` cache, `noindex` |
 
 Local development needs `OPENAI_API_KEY` in git-ignored `.dev.vars`; without it
