@@ -793,8 +793,11 @@
   color: var(--surface);
 }
 
+/* Wraps inside its cell: a render cell carries five actions (View, Open,
+   Save, Approve, Delete) in a column as narrow as 124px. */
 .photoActions {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
 }
 
@@ -1644,10 +1647,15 @@
   color: var(--danger);
 }
 
+/* A <button>: the global button rule centres its content (align-items and
+   justify-content: center), which would shrink the footer to its text and
+   float it mid-card. Stretched and top-aligned here instead. */
 .unifiedCardBody {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
   width: 100%;
   padding: 0;
   border: 0;
@@ -2103,10 +2111,14 @@
   background: var(--surface);
 }
 
+/* A <button> holding a name and a meta line: left-aligned, not the global
+   button rule's centring. */
 .sheetBrowserButton {
   width: 100%;
   display: flex;
   flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
   gap: 2px;
   padding: 8px 10px;
   border: 0;

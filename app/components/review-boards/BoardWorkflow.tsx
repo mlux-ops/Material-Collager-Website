@@ -1028,7 +1028,9 @@ export function BoardWorkflow({
                   />
                 ) : (
                   <DitherReveal
-                    key={stageRender.id}
+                    // Prefixed: the receipt stamp below is a sibling keyed by the
+                    // same render id.
+                    key={`reveal-${stageRender.id}`}
                     className={styles.previewDither}
                     style={{ height: "100%" }}
                     src={stageRender.imageUrl}
