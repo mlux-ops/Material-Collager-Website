@@ -11,7 +11,15 @@
 
 import { env } from "cloudflare:workers";
 import { buildGenerationPrompt } from "./collage.ts";
-import { buildBoards, customScopeKey, lightingSlotId } from "./autoboard/match.ts";
+import {
+  LIGHTING_SCOPE_LABEL,
+  LIGHTING_TIERS,
+  buildBoards,
+  customScopeKey,
+  lightingScopeLabel,
+  lightingSlotId,
+  slugify,
+} from "./autoboard/match.ts";
 import { DEFAULT_VARIANTS, boardPayload, type Variant } from "./autoboard/variants.ts";
 import {
   SUNBURST_QUALITY_OPTIONS,
@@ -55,6 +63,7 @@ import {
   emptyGaps,
   inspectCsv,
   inspectSmartsheet,
+  normalizeRoomLabel,
   validateColumnMap,
   type ColumnMap,
   type TabularInspection,
@@ -937,8 +946,80 @@ export async function setProjectRowOverride(
   return detailFor(row);
 }
 
-// Moves a row to another board: an override of its unit type / room and a pin
-// to the target slot, written together in one batch so the row is never left
+// Room labels a row can carry only because a move put it there: the scopes of
+// the lighting boards, which span a unit rather than name a room.
+const LIGHTING_SCOPE_SLUG = slugify(LIGHTING_SCOPE_LABEL);
+const UNIT_WIDE_LIGHTING_SLUGS = new Set([
+  LIGHTING_SCOPE_SLUG,
+  ...LIGHTING_TIERS.map((tier) => slugify(lightingScopeLabel(tier))),
+]);
+
+// The untiered "All Rooms" board or a Good/Better/Best tier board. Not an
+// alternate scheme ("All Rooms — Alt 1"): that is an isolated scope, which a
+// row joins by taking its room label.
+function isUnitWideLightingScope(roomLabel: string): boolean {
+  return UNIT_WIDE_LIGHTING_SLUGS.has(slugify(roomLabel));
+}
+
+function isLightingScope(roomLabel: string): boolean {
+  const slug = slugify(roomLabel);
+  return slug === LIGHTING_SCOPE_SLUG || slug.startsWith(`${LIGHTING_SCOPE_SLUG}-`);
+}
+
+const sameText = (a: string, b: string) =>
+  a.replace(/\s+/g, " ").trim().toLowerCase() === b.replace(/\s+/g, " ").trim().toLowerCase();
+
+/**
+ * The override a move leaves on a row, from the row as it stands (`base`, its
+ * stored or hand-added fields, and `current`, its override) and the patch the
+ * move sends (the target board's unit type and room, plus whatever else).
+ *
+ * A move only changes the unit type or room when the target board is in a
+ * different one. Moving between boards of the row's own room is a pin and
+ * nothing else, and moving back to the room (or unit) the row has on the sheet
+ * drops that part of the override, so no override is written that would hold
+ * the row there after the sheet changes it.
+ *
+ * The unit-wide lighting boards (untiered, or a tier's) are not a room: a
+ * fixture is on them because of what it is, wherever it is. A move onto one
+ * keeps the row's real room — taking "All Rooms" as its room would take it off
+ * its room's boards and name it "All Rooms …" in the prompt — and changes only
+ * its unit type, if the board is another unit's. A row whose room is a
+ * lighting scope only because an earlier move put it on an alternate scheme
+ * gets its real room back. A row that was made on an alternate scheme (a
+ * duplicate's copy) has no real room, so it takes the board's, as before.
+ * An alternate lighting scheme ("All Rooms — Alt N") is isolated by room
+ * label, so a move onto one takes that label, as before.
+ */
+function moveOverride(base: LibraryRow, current: RowOverride | undefined, patch: RowOverride): RowOverride | null {
+  const next: RowOverride = { ...current, ...patch };
+  const keep = (field: "unitType" | "roomType") => {
+    if (current?.[field] !== undefined) next[field] = current[field];
+    else delete next[field];
+  };
+  const unitNow = current?.unitType?.trim() || base.unitType;
+  const roomNow = current?.roomType?.trim() ? normalizeRoomLabel(current.roomType) : base.roomLabel;
+
+  if (patch.roomType !== undefined) {
+    if (isUnitWideLightingScope(patch.roomType)) {
+      if (!isLightingScope(roomNow)) keep("roomType");
+      else if (!isLightingScope(base.roomLabel)) delete next.roomType;
+    } else if (sameText(normalizeRoomLabel(patch.roomType), base.roomLabel)) {
+      delete next.roomType;
+    } else if (sameText(normalizeRoomLabel(patch.roomType), roomNow)) {
+      keep("roomType");
+    }
+  }
+  if (patch.unitType !== undefined) {
+    if (sameText(patch.unitType, base.unitType)) delete next.unitType;
+    else if (sameText(patch.unitType, unitNow)) keep("unitType");
+  }
+  return Object.keys(next).length ? next : null;
+}
+
+// Moves a row to another board: a pin to the target slot and, when the board
+// is in another unit or room, an override of the row's unit type / room
+// (moveOverride), written together in one batch so the row is never left
 // half-moved. Local only, like every edit here except adding a row.
 export async function moveProjectRow(
   id: string,
@@ -948,7 +1029,9 @@ export async function moveProjectRow(
   const row = await projectRow(id);
   if (!row) return null;
   const edits = await listRowEdits(row.id);
-  if (!rowIsKnown(row, edits, rowId)) throw new Error("That row is not in this project.");
+  const stored = JSON.parse(row.rows_json) as LibraryRow[];
+  const base = [...stored, ...edits.manual].find((entry) => entry.rowId === rowId) ?? edits.excluded.get(rowId);
+  if (!base) throw new Error("That row is not in this project.");
 
   const currentOverride = edits.overrides?.get(rowId);
   let nextOverride: RowOverride | null = currentOverride ?? null;
@@ -956,8 +1039,7 @@ export async function moveProjectRow(
     if (input.override === null) {
       nextOverride = null;
     } else {
-      const validPatch = validateRowOverride(input.override);
-      nextOverride = currentOverride ? { ...currentOverride, ...validPatch } : validPatch;
+      nextOverride = moveOverride(base, currentOverride, validateRowOverride(input.override));
     }
   }
 
@@ -974,6 +1056,35 @@ export async function moveProjectRow(
 // Boards: declared, duplicated, retitled, slot swaps, bulk remove / restore
 // ---------------------------------------------------------------------------
 
+// A declared board's id has to be new to the project. Storing one is an
+// upsert that also clears a removal (putCustomBoard, cloneBoardEditsBatch), so
+// an id that matches a board on the preview — automatic or declared — would
+// silently take that board over (its title, slot rules and tile gate), and one
+// that matches a removed board would silently bring it back. Both are refused;
+// a removed board is brought back from the Removed boards list, which restores
+// it exactly as it was.
+function assertNewBoardId(
+  board: CustomBoardDef,
+  preview: BoardsPreview,
+  edits: RowEdits,
+): void {
+  const scope = `${board.unitType} · ${board.roomLabel}`;
+  const removed = edits.excludedBoards.get(board.id);
+  if (removed) {
+    throw new Error(
+      `${scope} already has this board, removed ("${removed.title}"). Restore it from the Removed boards list, ` +
+        `or name an alternate such as "${board.roomLabel} — Alt 1".`,
+    );
+  }
+  const existing = preview.boards.find((entry) => entry.id === board.id);
+  if (existing || edits.customBoards?.has(board.id)) {
+    const title = existing?.title ?? edits.customBoards?.get(board.id)?.title ?? board.id;
+    throw new Error(
+      `${scope} already has this board ("${title}"). Name an alternate such as "${board.roomLabel} — Alt 1".`,
+    );
+  }
+}
+
 // A board a person declares (validateCustomBoard): a scope the automatic rules
 // would not build, or an alternate scheme. Stored beside the project; the sheet
 // is not touched.
@@ -983,6 +1094,8 @@ export async function createCustomProjectBoard(
 ): Promise<{ project: AutoboardProjectDetail; boardId: string } | null> {
   const row = await projectRow(id);
   if (!row) return null;
+  const edits = await listRowEdits(row.id);
+  assertNewBoardId(validateCustomBoard(input), storedPreview(row, edits).preview, edits);
   const custom = await putCustomBoard(id, input);
   await touchProject(id);
   const project = await detailFor((await projectRow(id)) ?? row);
@@ -1042,6 +1155,9 @@ export async function duplicateProjectBoard(
         break;
       }
     }
+    // Never fall through to an empty label: validateCustomBoard would read it
+    // as the board type's default room, not as an alternate.
+    if (!nextRoomLabel) throw new Error("This board has no free alternate label left. Name the scheme instead.");
   }
 
   const requestedTitle = typeof options.title === "string" ? options.title.replace(/\s+/g, " ").trim() : "";
@@ -1053,9 +1169,9 @@ export async function duplicateProjectBoard(
     isolateScope: true,
   });
 
-  if (customBoard.id === sourceBoard.id || existingBoardIds.has(customBoard.id)) {
-    throw new Error(`A board for "${customBoard.unitType} · ${customBoard.roomLabel}" already exists. Choose a different scheme label.`);
-  }
+  // The "Alt N" search above already skips every id the project has, removed
+  // ones included; a label the person gave is held to the same rule.
+  assertNewBoardId(customBoard, preview, edits);
 
   const rowById = new Map(rows.map((entry) => [entry.rowId, entry]));
   const clonedRows: { row: LibraryRow; pin: SlotPin }[] = [];
