@@ -3,7 +3,14 @@
 // A render row exists before its image does: the server records it `pending`
 // before the paid call, and keeps it as `failed` when the call may have been
 // billed but no image came back (app/lib/autoboard-renders.ts). Neither has an
-// image. Every surface that shows or uses a render — a card's featured
+// image. A `pending` row whose Worker died would otherwise read as in progress
+// for ever, so the server reports a `pending` row older than its cutoff
+// (PENDING_RENDER_STALE_MS, 15 minutes) as `failed`, with no image, while the
+// D1 row stays `pending` so a late image can still land. This page therefore
+// needs no clock of its own: what arrives as `pending` was young enough to be
+// in flight when the list was read.
+//
+// Every surface that shows or uses a render — a card's featured
 // preview, the drawer's stage and strip, the compare split, the Confirm and
 // Final layout source, a hand-off — goes through renderDisplayState here, so
 // none of them can draw an <img> for, offer a pick on, or send as a layout a
@@ -29,7 +36,8 @@ const IMAGE_STATUSES = new Set(["candidate", "picked", "approved"]);
 
 /**
  * "image" only for a render the server says has one. A pending render is in
- * flight (or its Worker died mid-render); anything else without an image —
+ * flight: the server already reports a `pending` row past its cutoff, one
+ * whose Worker died mid-render, as `failed`. Anything else without an image —
  * `failed`, or a status this page does not know — is shown as failed, never
  * as an image and never as forever in progress.
  */

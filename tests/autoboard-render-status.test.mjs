@@ -100,7 +100,7 @@ test("only a render with an image is served, even when bytes sit at a no-image r
 
 test("every render is listed, each saying whether it has an image", async () => {
   await seed("p-list", [["l-pend", "pending"], ["l-fail", "failed"], ["l-cand", "candidate"], ["l-pick", "picked"]]);
-  const listed = await renders.listRenders("p-list");
+  const listed = await renders.listRenders("p-list", clock);
   assert.deepEqual(
     Object.fromEntries(listed.map((render) => [render.id, [render.status, render.hasImage]])),
     {
