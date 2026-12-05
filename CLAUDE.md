@@ -29,7 +29,7 @@ Node 22.13+ required (`engines` in `package.json`).
 ### Tests
 
 `npm run test:transitions` is misnamed: its glob is `tests/*.test.mjs`, so it runs
-the **entire** suite (954 tests), not just transitions. Use it as the run-all.
+the **entire** suite (1,360 tests), not just transitions. Use it as the run-all.
 
 Individual suites:
 
@@ -85,26 +85,78 @@ single board. `docs/autoboard-shared-core.md` has the rules.
 override). Its render-workflow POST endpoints require `Content-Type: application/json`
 as a CSRF defense.
 
-The web equivalent is `/review-boards`: point it at a project's Smartsheet, pick
-the unit types and rooms you want, collect a reference photo per row, and it
-builds and stores the boards. It runs the same core. Reference photos come from
-the sheet's link (resolved through the product page's `og:image` when the link
-is a page, not an image), a pasted URL, or an upload; nothing is used until a
-person selects it in the review grid. Storage is the lazily-created D1 tables
+The web equivalent is `/review-boards`: import a project's Smartsheet (picked
+from the sheets the token can read) or a pasted or uploaded CSV, map any column
+the reader did not recognise, pick the unit types and rooms you want, and it
+builds and stores the boards. It runs the same core. A CSV is bounded before it
+is parsed (5 MB, 10,000 rows, 400 columns, 4,000 characters a cell) and, like a
+seeded or blank project, has no sheet to refresh from. The overview has three
+views — Boards, All slots, Unplaced & hidden — and a board opens in a drawer
+with a Draft → Confirm → Final rail. Storage is the lazily-created D1 tables
 `autoboard_projects` and `autoboard_photos` plus R2 under `autoboard/`; reading a
 sheet needs `SMARTSHEET_ACCESS_TOKEN`, which is a Secrets Store binding, not a
-Worker secret — see Deploy.
+Worker secret — see Deploy. The preview is derived on every read from the stored
+rows plus the edits, so a slot-rule change reaches every existing project;
+`preview_json` is still written, without slot `candidates` or the `custom` flag,
+under the 800 KB cap on rows plus preview.
 
-A person's edits sit on top of the sheet's rows and survive a refresh: pins
-(`SlotPin`, honoured by `assignSlots` when passed), row removals, and hand-added
-rows for projects with no sheet (blank projects, seeded ones). Adding an item to
-a sheet-backed project writes a new row INTO the sheet, filed under its unit
-type and room, then re-reads it (`app/lib/autoboard/sheet-write.ts`); removal
-never touches the sheet. A whole BOARD can also be removed (`excludeBoards` in
-`app/lib/autoboard/row-edits.ts`) — its rows stay and still count toward any
-other board they belong to, only that one board's card disappears, in both the
-preview and the built boards alike — and restored from the project's Removed
-boards list. Rules in `docs/autoboard-shared-core.md`.
+Reference photos fill in three tiers. (1) The project's own Smartsheet: cell
+images (via `/2.0/imageurls`), image-column URLs and row attachments, synced
+`SMARTSHEET_SYNC_ROWS_PER_CALL` (10) rows per call — about half a Worker's
+1,000-subrequest budget at worst — with the route answering `remainingRowIds`,
+which the page sends back until it is empty or stops shrinking. The token goes
+only to Smartsheet's API; the URLs it returns are fetched through the SSRF
+guard with no credentials. (2) Each row's reference link: the image, or the
+product page's `og:image` / `twitter:image` / `image_src`, then its JSON-LD
+`image` (bounded). (3) A PAID OpenAI web search for the item name and SKU, run
+only for `useWebSearch: true`: the overview's `Search the web (paid, up to N)…`
+states the most it can cost and sends nothing until a second press. Import's
+autofill toggle, `Autofill photos (N)` and a board's `Fetch missing photos` are
+tiers 1–2 only. A slot's `Search web (paid)` sends one paid search per press,
+with no confirm. A photo can also be a pasted URL or an upload. Nothing reaches
+a board until it is selected: a person selects, an upload through a slot is
+selected at once, and autofill selects only for a row with no selected photo,
+never replacing a choice or picking a rejected photo. Stop, for autofill or a
+batch render, starts nothing new and lets requests already sent finish; none
+carries an abort signal.
+
+A person's edits sit on top of the sheet's rows and survive a refresh, in
+`autoboard_row_edits` by kind: pins (`SlotPin`, honoured by `assignSlots` when
+passed), row removals, hand-added rows for projects with no sheet (blank,
+seeded, CSV), `override` (a row's fields, edited locally), `board_title`,
+`custom_board` and `excluded_board`. None writes the sheet. Adding an item to a
+sheet-backed project does: a new row INTO the sheet, filed under its unit type
+and room, then re-read (`app/lib/autoboard/sheet-write.ts`). A whole BOARD can
+be removed (`excludeBoards` in `app/lib/autoboard/row-edits.ts`) — its rows stay
+and still count toward any other board they belong to, only that one board's
+card disappears, in both the preview and the built boards alike — and restored
+from the project's Removed boards list. A declared board (`+ New board`, or
+`Duplicate` as a `<Room> — Alt N` scheme) needs an id new to the project: one
+already on the preview, or removed, is refused (restore a removed one instead).
+A scope the automatic rules do not map is isolated (`isolateScope`), its rows
+reaching only its declared boards; lighting is declared only unit-wide ("All
+Rooms", "All Rooms — Alt N"), never as a tier board. A duplicate's copies are
+manual rows with shared R2 photo objects (deleted only when no record still
+references them). A swap makes one row a slot's winner in one batch. A move
+pins the row to the target slot and changes its unit or room only for a board
+in another one (it then competes on that room's other boards too); a move onto
+a unit-wide lighting board keeps the row's room. Room labels that already had
+boards never change (`normalizeRoomLabel`), since board ids, and everything
+keyed by them, are minted from them. Rules in `docs/autoboard-shared-core.md`.
+
+A render is recorded before it is paid for: `pending`, then `candidate` when the
+image lands, or kept as `failed` when the image API may have been reached and no
+image came back (only `neverReachedImageApi` deletes the row). Both live in the
+existing `status` column — no schema change — and neither offers an image, a
+pick or a layout source. A requested quality is saved to the board first
+(`renderProjectBoard`), so the render is current when it lands. Every render —
+a drawer's, or each board of an overview batch — and every hand-off first awaits
+`flushBoardSaves` (`app/lib/board-save-registry.ts`); a board whose edits could
+not be saved is not sent. `Render selected (N)…` opens a statement of the paid
+renders and their estimate first, then runs up to 3 at a time. `Open in
+Generator` asks before it replaces the Generator's saved draft.
+`tests/autoboard-review-boards-guards.test.mjs` guards the client side of these
+rules.
 
 Server-side URL fetching is an SSRF surface — a sheet cell is untrusted input.
 `app/lib/autoboard/photo-sources.ts` holds the guard; read it before touching
@@ -296,9 +348,12 @@ localhost to mint a JWT. Blank both in `.dev.vars`, which overrides
   tests) but not a real disconnect in production today. The flag stays off
   deliberately: it would change `request.signal` for every route, and
   aborting mid-call can leave an accepted, billed edit unrecorded.
-- Any paid board action (a render) must `await` the board save queue's
-  `flush()` first (see `renderDraft` in `BoardWorkflow.tsx`). That's how a
-  render sees exactly what was typed, and a failed save stops the render.
+- Any paid board action (a render) must `await flushBoardSaves(projectId,
+  boardId)` first (`app/lib/board-save-registry.ts`; see `triggerRender` in
+  `BoardWorkflow.tsx` and `runBatch` in `ReviewBoards.tsx`). It waits for the
+  open drawer's save queue and for a closed drawer's last flush, so a render
+  from the overview sees exactly what was typed, and a failed save stops the
+  render.
 - Economy (Batch API, half price) was removed: no gpt-image-2.6 model supports
   Batch, and Flare costs the same as Sunburst. Generator History reads
   `GET /api/jobs` and `GET /api/jobs/[id]/output`; legacy economy rows stay in

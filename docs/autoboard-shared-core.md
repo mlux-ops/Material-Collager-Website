@@ -120,10 +120,10 @@ CLI side.
 
 # The web review board
 
-`/review-boards` points at a project's Smartsheet, narrows it to the subsection
-you want, and stores the result as a project you can switch back to. It runs the
-same `app/lib/autoboard` core the CLI does — it does not reimplement slot
-matching.
+`/review-boards` points at a project's Smartsheet, or at a CSV schedule pasted or
+uploaded in its place, narrows it to the subsection you want, and stores the
+result as a project you can switch back to. It runs the same `app/lib/autoboard`
+core the CLI does — it does not reimplement slot matching.
 
 ## Why there is a preview step the CLI never needed
 
@@ -161,6 +161,40 @@ way to take a new reading.
 Rows and preview are stored as JSON in one row, so the write refuses anything
 over 800 KB with a message saying to narrow the subsection. D1 caps a TEXT value
 at 1 MB.
+
+The preview a project shows is **derived on every read**, not read back from
+`preview_json`: `storedPreview` runs `previewBoards` over the stored rows with
+the person's edits applied (below). Both are pure functions of stored data, so a
+change to the slot rules reaches every existing project, and an edit shows the
+moment it is saved. `preview_json` is still written — for older readers, and as
+a record of what the picker showed — in the shape it had before declared boards:
+no slot or unfilled-slot `candidates`, no `custom` flag. Nothing reads them back
+from there, and storing them would make the preview a sixth to a third larger
+against the 800 KB cap, enough to push a sheet of about 1,000 rows that stored
+before over it.
+
+A project built from a CSV, from supplied rows (`autoboard:seed-web`) or blank
+has `sheet_id` empty, so `refresh` refuses it and an added item is stored as a
+manual row.
+
+### Importing a CSV
+
+`POST /api/autoboard/sheet` and `POST /api/autoboard/projects` take `csvText`
+(with an optional `fileName`) in place of a `sheetId`. A CSV is untrusted input
+parsed inside the Worker, so it is refused at the first bound it crosses, before
+the work it would cost: 5 MB of text up front, then 10,000 data rows, 400
+columns and 4,000 characters a cell while parsing (`parseCsvLimited`). The row
+bound is the page the sheet reader asks Smartsheet for and the other two are
+Smartsheet's own sheet limits, so a CSV exported from a sheet the reader can
+read always fits.
+
+Either source reports its columns, a few sample rows and how each column maps
+(`detectedMap`, `effectiveMap`). A header the reader does not recognise is
+mapped by hand (`columnMap`, checked by `validateColumnMap`), and a project is
+not created while a required column (item name, unit type, room) is unmapped.
+A sheet's map is stored with the project's filter, so a refresh reads it the
+same way. Boards left unticked at import are created removed
+(`excludedBoardIds`), restorable from the Removed boards list.
 
 `SMARTSHEET_ACCESS_TOKEN` is a Secrets Store binding (`wrangler.jsonc`
 `secrets_store_secrets`), so `env.SMARTSHEET_ACCESS_TOKEN` is an object with an
@@ -247,12 +281,117 @@ including rooms no board type maps to, such as a living room. The web preview
   `roomLabel`, `kindLabel` and `title`, so three lighting boards per unit show
   up as three ordinary board cards.
 
+## Room labels: a label that had boards never moves
+
+A board's id is minted from its room label (`boardIdFor`), and a project's
+stored state is keyed by that id: review notes, board titles, removed-board
+entries and paid renders. A label that read "Powder" before and "Powder Room"
+now would orphan all of that on the next refresh. So `normalizeRoomLabel`
+(`source.ts`) keeps the room rules as they stood before its wider aliases,
+frozen (`ESTABLISHED_ROOM_ALIASES`, `hadEstablishedRoomBoards`): a label those
+rules gave room boards keeps exactly the label they gave it — "Powder",
+"Primary Bathroom 1" and "Bath #2" stay as they were, and "Bathroom #3" becomes
+"Bath #3" by the frozen rules' own leading-"Bathroom" rewrite.
+
+Only a label the frozen rules gave no board reaches the wider ones: "Master
+Bath" → "Primary Bath", "Half Bath" → "Powder Room", "Kitchen Island" or "Chef's
+Kitchen" → "Kitchen", a `#` dropped before a bath number, a trailing "Bathroom"
+read as "Bath". Some of those merge into a room that already has
+boards, and that is the point — the same room under another name, whose rows
+reached no room board at all. The board id stays the same, but the merged rows
+compete for its slots: they fill empty ones and can win an unpinned slot over
+the room's own row, so a sheet that already mixed the two names sees that
+board's `selectionHash` change, and its renders go stale, on the first refresh.
+A pinned slot keeps its row.
+
+`boardTypesForRoom` is wider too ("Ensuite", "Guest Bath", any label with the
+word "bath"), but only ever adds boards: every label the narrower match gave
+boards still matches, to the same types. `tests/autoboard-import-sources.test.mjs`
+holds both tables — every label that had boards, and every one that newly gets
+them.
+
+## Cost codes in the slot rules
+
+The faucet, cabinet-hardware and light-fixture rules were written against
+Wieland's cost codes (`11 45`, `09 00`, `26 51`), matched as a prefix. A CSV or
+another project's sheet may write the same codes without the space, files faucets
+under the CSI plumbing division (`22`) and cabinet hardware under `08` or `12`,
+or leaves the code blank — and those rows reached none of those slots. The rules
+now also take:
+
+- `1145`, `0900` and `2651`, with the same name patterns as the spaced codes;
+- `22` for a kitchen or vanity faucet;
+- `08` and `12` for hardware, but only on a name that says cabinet or drawer
+  pull or knob (the kitchen slot also takes a cabinet handle) — narrower than
+  under `09 00`, since neither division holds only cabinet hardware;
+- no code at all (`blankCostOnly`): a kitchen faucet or pot filler on the same
+  names as under `11 45`; a vanity faucet on any name with "faucet" that is not
+  a tub, shower, kitchen or valve one; hardware on the narrower cabinet or
+  drawer names. A row with any cost code never matches one of these, so a coded
+  row is still held to its code.
+
+Each original rule comes first in its list and is unchanged, so a Wieland row
+matches as it did.
+
+## Declared boards
+
+A person can add a board the automatic rules would not build (`+ New board`) or
+copy one as an alternate scheme (`Duplicate`). Each is a `CustomBoardDef`
+checked by `validateCustomBoard` (`row-edits.ts`), stored as a `custom_board`
+edit, and passed to `buildBoards` and `previewBoards` as `customBoards`. The CLI
+passes none, and with none every pass runs exactly as it did before.
+
+- **Where a board can be declared.** A kitchen palette or appliance board needs
+  a kitchen label (kitchen, pantry, bar, kitchenette); a bath fixture or tile
+  board a bath one (bath, powder, ensuite, restroom, washroom). A lighting board
+  is unit-wide only — "All Rooms", or an alternate such as "All Rooms — Alt 1":
+  a lighting board on a real room would be an isolated scope over that room's
+  rows, taking them off the room's own boards. A Good/Better/Best scope is
+  refused; tier boards come from the sheet's tags alone. The label goes through
+  `normalizeRoomLabel` and the id through `boardIdFor`, as any board's do.
+- **`isolateScope`**, set when asked and always for a scope the automatic rules
+  do not map ("Kitchen — Alt 1"). An isolated scope's rows are kept off every
+  automatic board — the room's and the unit-wide lighting boards alike
+  (`rowsOutsideIsolatedScopes`) — and reach only that scope's declared boards;
+  one of its rows that none of them places is reported unmapped. When an
+  isolated board is removed, its rows would sit on no board and in no gap list,
+  so `storedPreview` lists them as not placed (`rowsLeftByRemovedIsolatedBoards`)
+  for a person to pin elsewhere or remove.
+- **What a declaration changes.** A declared board skips the tile gate, builds
+  from one filled slot instead of `minSlots`, and takes its declared title. On
+  lighting that holds only for a unit's single, untiered board, and only in that
+  unit: a declaration never retitles a tier board or lowers its minimum, and
+  when the unit's lighting is tiered the untiered declaration adds no fourth
+  board. An isolated declaration can still change which fixtures reach the tier
+  boards, since its rows leave the automatic pass. `buildBoards` and
+  `previewBoards` both use `pendingCustomScopes`, so they agree on which declared
+  boards exist.
+- **The id must be new to the project** (`assertNewBoardId` in
+  `autoboard-projects.ts`). Storing a declaration is an upsert that also clears a
+  removal, so an id already on the preview — automatic or declared — would take
+  that board over (its title, slot rules and tile gate), and a removed board's
+  id would bring it back. Both are refused. A removed board is restored from the
+  Removed boards list, which brings it back exactly as it was. `Duplicate`'s own
+  "Alt N" search skips every id the project has, removed ones included, and a
+  label the person gives is held to the same rule.
+- **Duplicate** makes a hand-added copy of each placed row in the new scope,
+  pinned to the same slot (a lighting copy to the lighting board); a copy of an
+  `alternative` row is marked `preferred`, so it is not held back on its own
+  board. It copies the rows' photo records — the R2 objects are shared, see
+  Storage and identity — and carries the board's notes, hero and render options
+  across, a lighting board's notes moving to the copies' slot ids. All of it is
+  local to the project, even a sheet-backed one: nothing is written to the
+  sheet.
+
 ## Edits on top of the sheet
 
 The stored rows stay a reading of the sheet, replaced wholesale by a refresh.
 A person's edits live beside them, keyed by row id, and are applied on every
 read (`app/lib/autoboard/row-edits.ts`, pure; `app/lib/autoboard-row-edits.ts`,
-D1 table `autoboard_row_edits`), so a refresh keeps them:
+D1 table `autoboard_row_edits`, one row per edit by `kind`: `pin`, `excluded`,
+`excluded_board`, `manual`, `override`, `board_title`, `custom_board`), so a
+refresh keeps them. None of them writes the sheet; adding an item to a
+sheet-backed project, last below, is the one action that does:
 
 - **Pin** (`SlotPin`, `BuildBoardsOptions.pins`, `previewBoards(rows, { pins })`):
   places a row on one slot of one board type. In `assignSlots` a pinned row is
@@ -288,10 +427,43 @@ D1 table `autoboard_row_edits`), so a refresh keeps them:
   options; a separate table, `autoboard-board-state.ts`) is untouched by
   removal, so a restored board comes back exactly as it was left.
 - **Manual rows** (`manual-<uuid>`): rows added by hand to a project with no
-  sheet behind it (a blank project, or one seeded from a tracked definition),
-  normalized by the same `normalizedRow` the reader uses and appended AFTER the
-  stored rows, so a hand-added row never displaces a sheet row that matched a
-  slot first — pin it if it should.
+  sheet behind it (a blank project, a CSV one, or one seeded from a tracked
+  definition), and a duplicated board's copies in any project, normalized by
+  the same `normalizedRow` the reader uses and appended AFTER the stored rows,
+  so a hand-added row never displaces a sheet row that matched a slot first —
+  pin it if it should.
+- **Override** (`RowOverride`, `validateRowOverride`, kind `override`): a row's
+  fields — item name, unit type, room, cost code, SKU, reference, status,
+  quantity — edited locally. `applyRowEdits` lays it over the row on every read
+  (an overridden room is normalized like a sheet's), so it survives a refresh;
+  it never reaches the sheet. `{ override: null }` drops it.
+- **Move** (`override` and `pin` in one PATCH, `moveProjectRow`): written in one
+  batch, so a row is never left half-moved, and the override holds only what the
+  move needs (`moveOverride`). Between boards of the row's own room a move is a
+  pin and nothing else. Onto a board in another unit or room it changes that
+  field, so the row is also a candidate on that room's other boards. Back to the
+  room or unit the row has on the sheet, it drops that part of the override, so
+  nothing holds the row there after the sheet changes it. The unit-wide
+  lighting boards, untiered or a tier's, are not a room: a fixture is on them
+  for what it is, wherever it is. A move onto one is a pin that keeps the row's
+  real room — taking "All Rooms" as its room would take it off its room's boards
+  and name it "All Rooms …" in the prompt — and changes the unit type only when
+  the board is another unit's. A row whose room is a lighting scope only
+  because an earlier move put it on an alternate scheme gets its real room
+  back; a duplicate's copy, made on an alternate scheme, has no other room and
+  takes the board's. An alternate lighting scheme ("All Rooms — Alt N") is
+  isolated by its room label, so a move onto one takes that label.
+- **Swap** (`swapSlotWinnerPins`, `{ action: "swapSlot" }`): makes one row a
+  slot's winner in one batch — the competing pins on that slot in the same room
+  are cleared, and the winner is pinned (and restored, if it had been removed).
+  A lighting pin competes with nothing: every fixture has its own slot.
+- **Title** (kind `board_title`, `applyBoardTitles`): renames a board's card;
+  `null` or blank goes back to the derived title. Stored beside the removals, so
+  a refresh keeps it.
+- **Bulk removal**: `excludeBoards` / `restoreBoards` take a list of board ids,
+  and `excludeEmptyBoards` (Prune empty) removes every automatic board with
+  nothing placed on it. A declared board is kept even when empty: a person made
+  it to fill.
 - **Adding to a sheet-backed project writes the sheet** (`sheet-write.ts`):
   the row form is one field per sheet column (`sheetSchema`: picklists as
   dropdowns, existing values as suggestions, system and formula columns left
@@ -305,17 +477,18 @@ D1 table `autoboard_row_edits`), so a refresh keeps them:
 
 | Route | Does |
 |---|---|
-| `POST /api/autoboard/sheet` | Read a sheet, return its facets and what a subsection would fill. Stores nothing. |
+| `GET /api/autoboard/sheets` | The sheets the token can read, for the picker. Stores nothing. |
+| `POST /api/autoboard/sheet` | `{ sheetId }` or `{ csvText, fileName? }`, with `columnMap?`, `unitTypes`, `rooms`: the source's columns, sample rows and column map, its facets, and what a subsection would fill. Stores nothing. |
 | `GET /api/autoboard/projects` | List stored projects |
-| `POST /api/autoboard/projects` | Build and store one |
+| `POST /api/autoboard/projects` | Build and store one from `{ sheetId }`, `{ csvText, fileName? }` or `{ rows, source? }`, with `columnMap?`, `unitTypes`, `rooms`, `excludedBoardIds?` |
 | `GET /api/autoboard/projects/[id]` | One project with its preview |
-| `PATCH /api/autoboard/projects/[id]` | `{ action: "refresh" }` or `{ name }` |
+| `PATCH /api/autoboard/projects/[id]` | `{ name }`, or `{ action }`: `refresh`; `excludeBoards` / `restoreBoards` with `boardIds`; `excludeEmptyBoards`; `createBoard` with `board: { unitType, roomLabel, collageType, title?, isolateScope? }`; `duplicateBoard` with `boardId`, `roomSuffix?`, `title?`; `swapSlot` with `unitType`, `roomLabel`, `collageType`, `slotId`, `rowId` |
 | `DELETE /api/autoboard/projects/[id]` | Remove it |
 | `POST /api/autoboard/projects` with `{ name, blank: true }` | A project with no sheet and no rows yet |
 | `GET /api/autoboard/projects/[id]/rows` | The row form: one field per sheet column, or the manual field set |
 | `POST /api/autoboard/projects/[id]/rows` | `{ values }` — into the sheet (then re-read) or as a manual row |
-| `PATCH /api/autoboard/projects/[id]/rows/[rowId]` | `{ excluded: bool }` and/or `{ pin: { collageType, slotId } \| null }` |
-| `PATCH /api/autoboard/projects/[id]/boards/[boardId]` | `{ excluded: bool }` removes/restores the whole board; otherwise board state fields (`instruction`, `heroItemId`, `quality`, `background`, `notes`) |
+| `PATCH /api/autoboard/projects/[id]/rows/[rowId]` | `{ excluded: bool }`, `{ pin: { collageType, slotId } \| null }`, `{ override: { … } \| null }`; `override` and `pin` together are a move |
+| `PATCH /api/autoboard/projects/[id]/boards/[boardId]` | `{ excluded: bool }` removes/restores the whole board; `{ title }` renames its card (`null` or blank resets it); otherwise board state fields (`instruction`, `heroItemId`, `quality`, `background`, `notes`) |
 
 Mutating routes require `Content-Type: application/json`, the same CSRF defense
 the CLI's review server uses.
@@ -343,23 +516,87 @@ everything, not nothing.
 ## Reference photos
 
 A board is a set of reference images, so the preview only becomes a board once
-photos exist. They arrive three ways, all landing in the same review grid:
+photos exist. They arrive these ways, all landing in the same review grid:
 
+- **From the project's own Smartsheet**: images embedded in or attached to its
+  rows (Autofill, below).
 - **From the sheet's reference link.** That column holds a product *page* far
   more often than an image, so a reference is resolved in two steps: fetch it,
   and if what comes back is HTML rather than an image, read the images the page
   declares about itself (`og:image`, then `twitter:image`, then
-  `link rel="image_src"`). Taken by declaration rather than document order — a
-  product page's `og:image` is its hero shot, while `twitter:image` is often a
-  crop. Deliberately **not** every `<img>` on the page: that is chrome, badges
-  and tracking pixels.
+  `link rel="image_src"`, then the `image` of the page's schema.org JSON-LD — a
+  product's structured data, which a page with no social tags often still
+  carries). Taken by declaration rather than document order — a product page's
+  `og:image` is its hero shot, while `twitter:image` is often a crop.
+  Deliberately **not** every `<img>` on the page: that is chrome, badges and
+  tracking pixels.
+- **A paid web search** for the item (Autofill, below, and a slot's own
+  `Search web (paid)`).
 - **A pasted URL**, resolved the same way.
 - **An uploaded file.**
 
-Nothing collected is used until a person selects it. The CLI rounds of this work
-produced an Energy Guide label, a freezer drawer full of food and a Porcelanosa
-placeholder card among the "best available" scrapes; a person looking was the
-only filter that held.
+Nothing reaches a board until it is selected. A person selects in the grid, and
+a file uploaded through a slot is selected at once, being already a person's
+pick. Autofill selects too, but only for a row with no selected photo: it never
+replaces a selection and never picks a rejected photo, taking the best
+candidate (higher resolution, then the larger image, then the earlier one) in
+one conditional UPDATE, so a person selecting while it runs keeps theirs
+(`selectBestPhotoForRow`). Everything else collected stays a candidate. The CLI
+rounds of this work produced an Energy Guide label, a freezer drawer full of
+food and a Porcelanosa placeholder card among the "best available" scrapes; a
+person looking was the only filter that held.
+
+JSON-LD is read last, so a page that declares itself any of the other ways
+offers exactly what it did before, and each value goes through the same push as
+a meta tag's: resolution against the page, the fetchability guard,
+de-duplication. A vendor page is untrusted input, so the read is bounded and
+never throws — at most 20 blocks of 200,000 characters, walked to depth 16 over
+5,000 nodes, keeping four times `MAX_DISCOVERED_IMAGES` raw candidates — and the
+blocks are found with `indexOf`, so a page of unterminated script tags costs
+one pass over the text.
+
+### Autofill, in three tiers
+
+The page drives it (`app/lib/review-board-autofill.ts`) for every row that fills
+a slot and has no selected photo; the server does each tier
+(`app/lib/autoboard-photos.ts`).
+
+1. **The project's own Smartsheet** (`{ action: "sync-smartsheet" }`): cell
+   images (`cell.image.id`, redeemed for signed URLs by one `/2.0/imageurls`
+   POST), `https://` URLs in an image column, then the row's image attachments
+   — two of each at most. A Worker invocation has a fixed budget of 1,000
+   subrequests and a sheet of a few hundred rows would run out part-way, so one
+   call works through at most `SMARTSHEET_SYNC_ROWS_PER_CALL` (10) rows with
+   something to fetch: about 502 requests if every source on every row fails
+   slowly, where 20 rows came to about 992. Rows with nothing to fetch, or with a
+   selected photo, are passed over at no cost. The answer's `remainingRowIds`
+   goes back as `rowIds` until it comes back empty — or stops shrinking, so a
+   route that stops making progress cannot loop the page forever. The token is
+   used only for Smartsheet's own API; the download URLs it returns, like any
+   URL in a cell, are fetched through the SSRF guard with no credentials. A
+   project with no sheet syncs nothing and reads no token.
+2. **Each row's reference link** (`{ action: "autofill-row" }`): the image
+   itself, or up to two the product page declares. An `http://` link is tried as
+   `https://`; a PDF is skipped.
+3. **A PAID web search** for the item name and SKU (`app/lib/reference-matches.ts`,
+   OpenAI's Responses API with its `web_search` tool), only for a row the first
+   two tiers left without a photo, and only when the request carries
+   `useWebSearch: true` — anything else, a missing field included, is free. The
+   answer's `webSearchIssued` says whether a search was sent and may be billed.
+   On the page only the overview's `Search the web (paid, up to N)…` sets it,
+   and that control first states the most the run can cost — one search per row
+   still without a photo — and sends nothing until a second press. Import's
+   "Autofill slot photos after import" and the `Autofill photos (N)` button run
+   tiers 1 and 2 only; so does a board's `Fetch missing photos`.
+
+Stop keeps any further request from starting. A request already sent finishes
+and is counted as it finished, and none carries an abort signal: a search
+already sent may be billed whatever happens next.
+
+A slot's own `Search web (paid)` (`SlotPhotos.tsx`) is separate: one paid search
+through `/api/references/matches` per press, labelled as paid, with no
+confirmation. What it finds is offered in the slot and stored only when a
+person uses one.
 
 ### Reading the 651 Belmont sheet
 
@@ -384,9 +621,10 @@ first click:
   standing open decision, not something to force onto a kitchen board.
 - **The Image column is not a picture source.** 127 of 163 leaf rows have a
   value, and none is a URL — they are attachment filenames (`RS36A72J1N.jpg`),
-  the display text of a Smartsheet cell image. Reaching those needs the
-  attachments API and is not built. **Reference** is the picture source: 113 of
-  163 populated, all Ferguson product pages, resolved through `og:image`.
+  the display text of a Smartsheet cell image. Reaching those needed
+  Smartsheet's own image API, which the sync now calls (Autofill, above).
+  **Reference** was then the only picture source: 113 of 163 populated, all
+  Ferguson product pages, resolved through `og:image`.
 
 `tests/autoboard-smartsheet-reader.test.mjs` uses the sheet's real column titles,
 ids and primary flag as its fixture.
@@ -435,6 +673,13 @@ filename, and dimensions come from the file header. A unique index on
 listing one hero shot under both `og:image` and `twitter:image` does constantly —
 is one row, not two.
 
+A duplicated board's copies get copies of the photo **records**, not of the
+bytes (`cloneRowPhotos`), so one R2 object can sit behind several records.
+`deletePhoto` deletes the object only when no other record references it, and
+deleting a project deletes only the objects no other project's records hold.
+Either way R2 goes first: an orphaned object is the cheaper mistake than a D1
+row pointing at nothing.
+
 Dimensions matter beyond bookkeeping: `isLowResolution` flags anything under 600
 px on *either* edge, matching the CLI's `annotateReferenceMeta`, so both sides
 mark the same photos. Like every other gap in this pipeline it is a flag, never
@@ -455,6 +700,8 @@ empty.
 |---|---|
 | `GET /api/autoboard/projects/[id]/photos` | Every photo for the project |
 | `POST …/photos` `{action:"discover", url}` | What a URL offers, without storing |
+| `POST …/photos` `{action:"sync-smartsheet", rowIds?, autoSelect?}` | Tier 1 for one bounded slice of rows; answers `remainingRowIds` |
+| `POST …/photos` `{action:"autofill-row", rowId, role?, autoSelect?, useWebSearch?}` | Tier 2 for one row, and tier 3 — **paid** — only with `useWebSearch: true`; answers `webSearchIssued` |
 | `POST …/photos` `{rowId, url}` | Fetch and store |
 | `POST …/photos` `{rowId, mimeType, dataBase64}` | Store an upload |
 | `PATCH /api/autoboard/photos/[photoId]` | `{status}` — candidate / selected / rejected |
@@ -556,19 +803,19 @@ Hard-coding either corrupts the other. The same function must reach both
 builders, or their lists drift out of the position-for-position alignment the
 multipart upload depends on.
 
-### Not yet wired
-
-Actually spending money on a render. Everything up to the payload exists and is
-validated; issuing the draft/confirm/final calls, storing the outputs and
-picking between them is the next step.
-
 ### Rendering
 
-`POST /api/autoboard/projects/[id]/boards/[boardId]/renders` renders one draft.
-It **spends money**: one press, one image, no batching and no retry, so a
-mistaken double-click costs one draft rather than a set. The button says what it
-will spend on — a draft's bill is dominated by its reference count, not its
-quality tier (see the cost note in CLAUDE.md).
+`POST /api/autoboard/projects/[id]/boards/[boardId]/renders` renders one Draft,
+Confirm or Final (`{ kind?, variant?, sourceRenderId?, quality? }`). It **spends
+money**: one press, one image, no retry, so a mistaken double-click costs one
+render rather than a set. A multi-board batch is the page calling it once per
+board. The button says what it will spend on — a draft's bill is dominated by
+its reference count, not its quality tier (see the cost note in CLAUDE.md).
+
+A Confirm takes its layout from a Draft, and a Final from a Confirm or a Draft:
+the render named as `sourceRenderId`, else the stage's approved render, else its
+picked one, else its only one. Only a render that holds an image can be a
+source. With no variant given, the stage takes its source's.
 
 The request goes through the app's **own** `/api/generate` handler, called
 **in-process as a function**, rather than calling OpenAI from here. That route
@@ -592,17 +839,72 @@ first, so "the approved draft" is never ambiguous.
 `renderBoardDraft` takes the handler injected (`generate`), so a test can hand
 in a stub and the chain can be exercised without spending.
 
+A render is **recorded before it is paid for**. The row goes in as `pending`,
+with its id and R2 key fixed, before the image API is called, and becomes a
+`candidate` once the image is stored. A render that fails after the request may
+have reached the image API stays as `failed`: it may have been billed, and a
+record of a paid failure is worth more than a tidy list. Only a failure the
+generate route proves happened before any request left (`neverReachedImageApi`)
+removes the row. A row left `pending` is still in flight, or its Worker died
+mid-render. Both states sit in the existing `status` column — no schema change —
+and neither has an image: `renderDisplayState` (`app/lib/review-board-renders.ts`)
+shows them as "Rendering…" and "Failed — may have been billed", and no surface
+offers one as an image, a pick or a layout source.
+
+A requested **quality is saved to the board, not passed as an override**
+(`renderProjectBoard` in `autoboard-projects.ts`). When it changes the quality
+the board would render that stage at, it is saved first — a failed save throws
+and nothing is rendered — and the board is rebuilt from what was saved, so the
+render's options hash is the board's own and the render is current the moment
+it lands. A stage's own default is saved as null, which keeps the other stages
+on theirs, so choosing Low for a draft clears a saved choice back to the stage
+defaults. Final stays at least high.
+
+**A board's edits land before its render.** Every render — from a board's
+drawer, or each board of an overview batch — first awaits
+`flushBoardSaves(projectId, boardId)` (`app/lib/board-save-registry.ts`). An
+open drawer's save queue is registered there, and a closed drawer's last flush
+is tracked until it settles, so a render started from the overview still waits
+for what was typed. When the edits could not be saved, nothing is sent for that
+board. Opening a board in the Generator or Workbench flushes the same way.
+
+**Batches.** The overview's `Render selected (N)…` opens a statement before
+anything is sent: the paid renders, one per board, their estimated total, and
+that the chosen quality is saved to each board. Up to `BATCH_RENDER_CONCURRENCY`
+(3) run at once (`runBoundedBatch` in `app/lib/autoboard/batch-render.ts`); a
+board whose drawer render is still running is left out. Stop starts no more
+boards and lets the ones already sent finish, since the server may already have
+accepted them, and the summary counts each as it finished, with the rest "not
+started". No render request carries an abort signal. `runBoundedBatch` never
+rejects, and a throwing progress callback cannot change or lose an item's
+outcome.
+
+`tests/autoboard-review-boards-guards.test.mjs` holds the components to the
+client half of these rules: no abort signal on a render or paid search, a
+`flushBoardSaves` before every render POST, no `input_fidelity` or `background`
+in a render body, and no paid search from the import.
+
 | Route | Does |
 |---|---|
-| `POST …/boards/[boardId]/renders` | Render one draft — **costs money** |
+| `POST …/boards/[boardId]/renders` | Render one Draft, Confirm or Final — **costs money** |
 | `GET …/boards/[boardId]/renders` | That board's renders |
 | `GET /api/autoboard/projects/[id]/renders` | Every render in the project, one request |
-| `PATCH /api/autoboard/renders/[renderId]` | `{status}` — candidate / picked / approved |
+| `PATCH /api/autoboard/renders/[renderId]` | `{status}` — candidate / picked / approved; a pending or failed render cannot be picked |
 | `DELETE /api/autoboard/renders/[renderId]` | Remove from D1 and R2 |
 | `GET /api/autoboard/renders/[renderId]/image` | The bytes, `private` cache, `noindex` |
 
 Local development needs `OPENAI_API_KEY` in git-ignored `.dev.vars`; without it
 the render stops at `/api/generate` with "Add an OpenAI API key in Settings".
+
+### Hand-off to the Generator and Workbench
+
+A board's drawer can open the board in `/generator` or `/workbench` with its
+selected photos, item details, notes, art direction and, optionally, a render as
+the layout reference (`app/lib/review-board-handoff.ts`). The Generator keeps
+one saved draft in the browser, and a hand-off replaces it — its references,
+notes and settings — so `Open in Generator` asks first and Cancel changes
+nothing. The Workbench gets a new graph of its own, so it needs no question.
+Neither renders anything: the first render is the person's own press there.
 
 ### Seeding a local board
 
