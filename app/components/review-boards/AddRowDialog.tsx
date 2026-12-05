@@ -10,8 +10,15 @@
  * Submitting writes the row where the project keeps its rows: into the sheet,
  * filed under its unit type and room, or beside the project as a manual row.
  *
+ * For a project with a sheet, writing into the sheet stays the default; a
+ * person can instead choose to keep the item with the project only (the
+ * route's `localOnly`, GET .../rows?mode=local for its form), which leaves the
+ * sheet untouched. Opened from an open slot, the new item is pinned straight
+ * into that slot.
+ *
  * The dialog stays open after an add so several items can go in one after
- * another; the placement fields keep their values, the item fields clear.
+ * another; the placement fields keep their values, the item fields clear. One
+ * opened for a slot closes once the slot is filled.
  */
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -32,12 +39,21 @@ type RowForm = { mode: "sheet" | "manual"; fields: RowField[]; target: string };
 
 export type AddedRow = { rowId: string; inProject: boolean; where: string };
 
+export type PrefillPin = {
+  collageType: string;
+  slotId: string;
+  role?: string;
+};
+
 type Props<TProject> = {
   projectId: string;
   open: boolean;
-  /** The project's filter, so a single unit type or room is filled in. */
+  hasSheet?: boolean;
+  /** The project's filter, or the open board's scope, so a single unit type or room is filled in. */
   onlyUnitType: string;
   onlyRoom: string;
+  /** Optional target slot to pin the new item directly into. */
+  prefillPin?: PrefillPin | null;
   onClose: () => void;
   onAdded: (payload: { project: TProject; added: AddedRow }) => Promise<void>;
 };
@@ -61,12 +77,28 @@ const PLACEMENT_FIELDS = new Set(["unitType", "roomType", "costCode"]);
 
 type Values = Record<string, string | boolean>;
 
-export function AddRowDialog<TProject>({ projectId, open, onlyUnitType, onlyRoom, onClose, onAdded }: Props<TProject>) {
+export function AddRowDialog<TProject>({
+  projectId,
+  open,
+  hasSheet = false,
+  onlyUnitType,
+  onlyRoom,
+  prefillPin = null,
+  onClose,
+  onAdded,
+}: Props<TProject>) {
   const ref = useRef<HTMLDialogElement>(null);
-  const [form, setForm] = useState<RowForm | null>(null);
+  // Only ever true by a person's choice, and only for a project with a sheet:
+  // adding an item to a sheet-backed project writes it into the sheet.
+  const [localOnly, setLocalOnly] = useState(false);
+  const [formState, setFormState] = useState<{ key: string; form: RowForm | null; error: string }>({
+    key: "",
+    form: null,
+    error: "",
+  });
   const [values, setValues] = useState<Values>({});
   const [busy, setBusy] = useState<"" | "saving">("");
-  const [error, setError] = useState("");
+  const [submitError, setSubmitError] = useState("");
   const [message, setMessage] = useState("");
 
   useEffect(() => {
@@ -76,15 +108,19 @@ export function AddRowDialog<TProject>({ projectId, open, onlyUnitType, onlyRoom
     if (!open && dialog.open) dialog.close();
   }, [open]);
 
-  // The form is fetched each time the dialog opens: for a sheet-backed project
-  // it reflects the sheet's columns and values as they are now. A request that
-  // is no longer the latest (the dialog reopened, the project changed) is
-  // dropped rather than allowed to overwrite the newer one.
+  // The form is fetched each time the dialog opens, and again when the person
+  // switches where the item is stored: for a sheet-backed project it reflects
+  // the sheet's columns and values as they are now. A request that is no
+  // longer the latest (the dialog reopened, the project changed) is dropped
+  // rather than allowed to overwrite the newer one, and a form fetched for
+  // another key is never shown.
+  const activeFormKey = `${projectId}:${hasSheet && localOnly ? "local" : "sheet"}:${onlyUnitType}:${onlyRoom}`;
   const requestId = useRef(0);
   useEffect(() => {
     if (!open) return;
     const id = ++requestId.current;
-    api<{ form: RowForm }>(`/api/autoboard/projects/${encodeURIComponent(projectId)}/rows`)
+    const query = hasSheet && localOnly ? "?mode=local" : "";
+    api<{ form: RowForm }>(`/api/autoboard/projects/${encodeURIComponent(projectId)}/rows${query}`)
       .then((payload) => {
         if (requestId.current !== id) return;
         const initial: Values = {};
@@ -92,19 +128,29 @@ export function AddRowDialog<TProject>({ projectId, open, onlyUnitType, onlyRoom
           if (field.field === "unitType" && onlyUnitType) initial[field.key] = onlyUnitType;
           if (field.field === "roomType" && onlyRoom) initial[field.key] = onlyRoom;
         }
-        setForm(payload.form);
+        setFormState({ key: activeFormKey, form: payload.form, error: "" });
         setValues(initial);
-        setError("");
+        setSubmitError("");
         setMessage("");
       })
       .catch((cause: unknown) => {
         if (requestId.current !== id) return;
-        setForm(null);
-        setError((cause as Error).message);
+        setFormState({ key: activeFormKey, form: null, error: (cause as Error).message });
       });
-  }, [open, projectId, onlyUnitType, onlyRoom]);
+  }, [open, projectId, onlyUnitType, onlyRoom, hasSheet, localOnly, activeFormKey]);
 
+  const form = formState.key === activeFormKey ? formState.form : null;
+  const error = submitError || (formState.key === activeFormKey ? formState.error : "");
   const loading = open && form === null && !error;
+
+  const setError = setSubmitError;
+
+  const handleClose = () => {
+    setLocalOnly(false);
+    setSubmitError("");
+    setMessage("");
+    onClose();
+  };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -115,7 +161,15 @@ export function AddRowDialog<TProject>({ projectId, open, onlyUnitType, onlyRoom
     try {
       const payload = await api<{ project: TProject; added: AddedRow }>(
         `/api/autoboard/projects/${encodeURIComponent(projectId)}/rows`,
-        { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ values }) },
+        {
+          method: "POST",
+          headers: JSON_HEADERS,
+          body: JSON.stringify({
+            values,
+            ...(hasSheet && localOnly ? { localOnly: true } : {}),
+            pin: prefillPin ? { collageType: prefillPin.collageType, slotId: prefillPin.slotId } : undefined,
+          }),
+        },
       );
       setMessage(payload.added.where);
       setValues((current) => {
@@ -126,6 +180,7 @@ export function AddRowDialog<TProject>({ projectId, open, onlyUnitType, onlyRoom
         return next;
       });
       await onAdded(payload);
+      if (prefillPin) handleClose();
     } catch (cause) {
       setError((cause as Error).message);
     } finally {
@@ -133,21 +188,53 @@ export function AddRowDialog<TProject>({ projectId, open, onlyUnitType, onlyRoom
     }
   };
 
+  const pinSentence = prefillPin
+    ? ` It is pinned straight into ${prefillPin.slotId}${prefillPin.role ? ` (${prefillPin.role})` : ""}.`
+    : "";
   const intro = form
     ? form.mode === "sheet"
-      ? `Writes a new row into ${form.target}, filed under its unit type and room, then re-reads the sheet. Fields marked * are what a row needs to reach a board.`
-      : `Stored with ${form.target}; there is no sheet behind it. Fields marked * are what a row needs to reach a board.`
+      ? `Writes a new row into ${form.target}, filed under its unit type and room, then re-reads the sheet.${pinSentence} Fields marked * are what a row needs to reach a board.`
+      : hasSheet
+        ? `Stored with ${form.target} only; the Smartsheet is not changed, and the item survives a re-read of it.${pinSentence} Fields marked * are what a row needs to reach a board.`
+        : `Stored with ${form.target}; there is no sheet behind it.${pinSentence} Fields marked * are what a row needs to reach a board.`
     : loading
       ? "Loading the form…"
       : "";
 
   return (
-    <dialog ref={ref} className={styles.dialog} onClose={onClose} aria-labelledby="add-row-title">
+    <dialog ref={ref} className={styles.dialog} onClose={handleClose} aria-labelledby="add-row-title">
       <form className={styles.dialogForm} onSubmit={(event) => void submit(event)}>
         <div className={styles.dialogHead}>
+          {prefillPin ? (
+            <span className={styles.boardRoom}>
+              Fill slot · {prefillPin.slotId}
+            </span>
+          ) : null}
           <h2 id="add-row-title" className={styles.dialogTitle}>
-            Add item
+            {prefillPin ? `Add item to ${prefillPin.role || prefillPin.slotId}` : "Add item"}
           </h2>
+          {hasSheet ? (
+            <div className={styles.chips} role="group" aria-label="Where to store the new item">
+              <button
+                type="button"
+                className={styles.chip}
+                aria-pressed={!localOnly}
+                disabled={busy !== ""}
+                onClick={() => setLocalOnly(false)}
+              >
+                Write to Smartsheet
+              </button>
+              <button
+                type="button"
+                className={styles.chip}
+                aria-pressed={localOnly}
+                disabled={busy !== ""}
+                onClick={() => setLocalOnly(true)}
+              >
+                Project only
+              </button>
+            </div>
+          ) : null}
           {intro ? <p className={styles.help}>{intro}</p> : null}
         </div>
 
@@ -177,9 +264,9 @@ export function AddRowDialog<TProject>({ projectId, open, onlyUnitType, onlyRoom
 
         <div className={styles.actions}>
           <button type="submit" className={styles.primary} disabled={!form || busy !== ""}>
-            {busy === "saving" ? "Adding…" : "Add"}
+            {busy === "saving" ? "Adding…" : prefillPin ? "Add & fill slot" : "Add item"}
           </button>
-          <button type="button" className={styles.secondary} onClick={onClose} disabled={busy === "saving"}>
+          <button type="button" className={styles.secondary} onClick={handleClose} disabled={busy === "saving"}>
             Done
           </button>
         </div>

@@ -5,7 +5,8 @@
  *
  * Three ways in, because a reference arrives three ways: the sheet's own
  * reference URL (usually a product PAGE, so it is resolved to the images that
- * page declares about itself), a URL pasted by hand, and a file.
+ * page declares about itself), a URL pasted by hand, and a file. A fourth,
+ * a web search for the item, is paid per press and labelled so.
  *
  * Nothing collected is used until a person selects it. That is the point of the
  * grid — the earlier CLI rounds of this work produced an Energy Guide label, a
@@ -35,9 +36,22 @@ type Props = {
   projectId: string;
   rowId: string;
   itemName: string;
+  brand?: string;
+  sku?: string;
+  role?: string;
   reference: string;
   photos: ProjectPhoto[];
   onChanged: () => void | Promise<void>;
+};
+
+type WebMatchCandidate = {
+  title: string;
+  pageUrl: string;
+  imageUrl: string;
+  sourceLabel: string;
+  official: boolean;
+  confidence: number;
+  reason: string;
 };
 
 const JSON_HEADERS = { "content-type": "application/json" };
@@ -66,10 +80,11 @@ function readAsBase64(file: File): Promise<string> {
   });
 }
 
-export function SlotPhotos({ projectId, rowId, itemName, reference, photos, onChanged }: Props) {
+export function SlotPhotos({ projectId, rowId, itemName, brand, sku, role, reference, photos, onChanged }: Props) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [candidateUrls, setCandidateUrls] = useState<string[]>([]);
+  const [webMatches, setWebMatches] = useState<WebMatchCandidate[]>([]);
   const [manualUrl, setManualUrl] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
 
@@ -109,25 +124,75 @@ export function SlotPhotos({ projectId, rowId, itemName, reference, photos, onCh
       }
     });
 
-  const collect = (url: string) =>
+  const collect = (url: string, autoSelect = false) =>
     run(`collect:${url}`, async () => {
-      await api(`/api/autoboard/projects/${encodeURIComponent(projectId)}/photos`, {
-        method: "POST",
-        headers: JSON_HEADERS,
-        body: JSON.stringify({ rowId, url }),
-      });
+      const saved = await api<{ photo?: ProjectPhoto }>(
+        `/api/autoboard/projects/${encodeURIComponent(projectId)}/photos`,
+        {
+          method: "POST",
+          headers: JSON_HEADERS,
+          body: JSON.stringify({ rowId, url }),
+        },
+      );
+      if (autoSelect && saved.photo?.id) {
+        await api(`/api/autoboard/photos/${encodeURIComponent(saved.photo.id)}`, {
+          method: "PATCH",
+          headers: JSON_HEADERS,
+          body: JSON.stringify({ status: "selected" }),
+        });
+      }
       setCandidateUrls((current) => current.filter((entry) => entry !== url));
+      setWebMatches((current) => current.filter((entry) => entry.imageUrl !== url));
       setManualUrl("");
     });
+
+  const findWebPhotos = async () => {
+    const queryParts = [
+      brand?.trim() && !itemName.toLowerCase().startsWith(brand.trim().toLowerCase()) ? brand.trim() : "",
+      itemName.trim(),
+      sku?.trim() || "",
+    ].filter(Boolean);
+    const query = queryParts.join(" ").trim();
+    if (!query) return;
+    setBusy("matches");
+    setError("");
+    try {
+      const payload = await api<{ candidates: WebMatchCandidate[] }>("/api/references/matches", {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ query, itemType: role || undefined }),
+      });
+      setWebMatches(payload.candidates);
+      if (!payload.candidates.length) {
+        setError("No matching product pages found — try pasting a manufacturer URL or uploading a file.");
+      }
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setBusy("");
+    }
+  };
 
   const upload = (files: FileList | null) =>
     run("upload", async () => {
       for (const file of [...(files ?? [])]) {
-        await api(`/api/autoboard/projects/${encodeURIComponent(projectId)}/photos`, {
-          method: "POST",
-          headers: JSON_HEADERS,
-          body: JSON.stringify({ rowId, mimeType: file.type, dataBase64: await readAsBase64(file) }),
-        });
+        const uploaded = await api<{ photo: ProjectPhoto }>(
+          `/api/autoboard/projects/${encodeURIComponent(projectId)}/photos`,
+          {
+            method: "POST",
+            headers: JSON_HEADERS,
+            body: JSON.stringify({ rowId, mimeType: file.type, dataBase64: await readAsBase64(file) }),
+          },
+        );
+        // A file chosen directly from disk is already a deliberate human pick,
+        // so select it immediately instead of forcing a second click.
+        if (uploaded.photo?.id) {
+          await api(`/api/autoboard/photos/${encodeURIComponent(uploaded.photo.id)}`, {
+            method: "PATCH",
+            headers: JSON_HEADERS,
+            body: JSON.stringify({ status: "selected" }),
+          });
+        }
       }
       if (fileInput.current) fileInput.current.value = "";
     });
@@ -228,6 +293,79 @@ export function SlotPhotos({ projectId, rowId, itemName, reference, photos, onCh
         </div>
       ) : null}
 
+      {webMatches.length ? (
+        <div className={styles.candidates}>
+          <div className={styles.candidatesHeaderRow}>
+            <span className={styles.candidatesHead}>
+              {webMatches.length} web match{webMatches.length === 1 ? "" : "es"}
+            </span>
+            <button
+              type="button"
+              className={styles.inlineLink}
+              onClick={() => setWebMatches([])}
+            >
+              Dismiss
+            </button>
+          </div>
+          <ul className={styles.webMatchList}>
+            {webMatches.map((match) => (
+              <li key={match.pageUrl} className={styles.webMatchItem}>
+                {match.imageUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element -- external verified preview
+                  <img
+                    className={styles.webMatchThumb}
+                    src={match.imageUrl}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    loading="lazy"
+                  />
+                ) : (
+                  <span className={styles.webMatchThumbEmpty} aria-hidden="true">
+                    Page
+                  </span>
+                )}
+                <div className={styles.webMatchBody}>
+                  <span className={styles.webMatchTitle}>{match.title}</span>
+                  <span className={styles.webMatchMeta}>
+                    {match.sourceLabel}
+                    {match.official ? " · official" : ""} · {match.confidence}%
+                  </span>
+                </div>
+                <div className={styles.webMatchActions}>
+                  <a
+                    className={styles.photoAction}
+                    href={match.pageUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Open
+                  </a>
+                  {match.imageUrl ? (
+                    <button
+                      type="button"
+                      className={styles.photoAction}
+                      disabled={busy !== ""}
+                      onClick={() => void collect(match.imageUrl, true)}
+                    >
+                      {busy === `collect:${match.imageUrl}` ? "Saving…" : "Use photo"}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className={styles.photoAction}
+                      disabled={busy !== ""}
+                      onClick={() => void discover(match.pageUrl)}
+                    >
+                      Scan page
+                    </button>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
       <div className={styles.photoTools}>
         {reference ? (
           <button
@@ -239,6 +377,18 @@ export function SlotPhotos({ projectId, rowId, itemName, reference, photos, onCh
             {busy === "discover" ? "Reading…" : "From sheet link"}
           </button>
         ) : null}
+
+        {/* Paid: each press sends one OpenAI web search (reference-matches.ts),
+            so the label says so rather than leaving it to the tooltip. */}
+        <button
+          type="button"
+          className={styles.photoAction}
+          disabled={busy !== "" || !itemName.trim()}
+          onClick={() => void findWebPhotos()}
+          title="Sends one paid OpenAI web search for official product pages with reference photography"
+        >
+          {busy === "matches" ? "Searching…" : "Search web (paid)"}
+        </button>
 
         <input
           className={styles.photoUrl}
