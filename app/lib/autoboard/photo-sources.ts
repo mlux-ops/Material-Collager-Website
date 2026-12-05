@@ -117,7 +117,9 @@ function decodeEntities(value: string): string {
 
 /**
  * The images a page declares about itself: Open Graph first, then Twitter's
- * card, then `link rel="image_src"`.
+ * card, then `link rel="image_src"`, then the `image` of the page's schema.org
+ * JSON-LD (a product's structured data, which a page with no social tags often
+ * still carries).
  *
  * Deliberately NOT every `<img>` on the page — that is navigation chrome, badges
  * and tracking pixels, and the whole point of this step is to hand back a small
@@ -126,6 +128,8 @@ function decodeEntities(value: string): string {
 export function extractImageUrls(html: string, baseUrl: string): string[] {
   const found: string[] = [];
   const push = (value: string | null) => {
+    // Only the first MAX_DISCOVERED_IMAGES are ever returned, so stop there.
+    if (found.length >= MAX_DISCOVERED_IMAGES) return;
     if (!value) return;
     // A URL reference never contains raw whitespace. Without this, a junk
     // value like "product image coming soon" resolves against the page as a
@@ -164,8 +168,108 @@ export function extractImageUrls(html: string, baseUrl: string): string[] {
   for (const tag of html.match(LINK_TAG) ?? []) {
     if ((attribute(tag, "rel") ?? "").toLowerCase() === "image_src") push(attribute(tag, "href"));
   }
+  // JSON-LD last, so a page that declares itself any of the ways above offers
+  // exactly what it did before JSON-LD was read, with JSON-LD only filling the
+  // grid out. Each value goes through the same push — whitespace refusal,
+  // resolution against the page, the fetchability guard, de-duplication — as a
+  // meta tag's.
+  if (found.length < MAX_DISCOVERED_IMAGES) {
+    for (const url of extractJsonLdImages(html)) push(url);
+  }
 
   return found.slice(0, MAX_DISCOVERED_IMAGES);
+}
+
+// A vendor page is untrusted input, so reading its JSON-LD costs a bounded
+// amount of work and never throws: a bounded number of blocks, each bounded in
+// size, walked to a bounded depth over a bounded number of nodes, keeping a
+// bounded number of raw candidates (more than MAX_DISCOVERED_IMAGES, since some
+// will be duplicates or refused by the guard).
+const MAX_JSON_LD_BLOCKS = 20;
+const MAX_JSON_LD_CHARS = 200_000;
+const MAX_JSON_LD_DEPTH = 16;
+const MAX_JSON_LD_NODES = 5_000;
+const MAX_JSON_LD_CANDIDATES = MAX_DISCOVERED_IMAGES * 4;
+
+function extractJsonLdImages(html: string): string[] {
+  const candidates: string[] = [];
+  const budget = { nodes: MAX_JSON_LD_NODES };
+  for (const block of jsonLdBlocks(html)) {
+    if (candidates.length >= MAX_JSON_LD_CANDIDATES || budget.nodes <= 0) break;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(block);
+    } catch {
+      continue; // a malformed block on a vendor page is skipped, not fatal
+    }
+    collectJsonLdImages(parsed, candidates, budget, 0);
+  }
+  return candidates;
+}
+
+// The bodies of a page's `<script type="application/ld+json">` blocks, found by
+// indexOf rather than a regex: every step moves forward, so a page full of
+// unterminated script tags costs one pass over the text, not one per tag.
+function jsonLdBlocks(html: string): string[] {
+  // ASCII letters only, so every index in `lower` is the same index in `html`:
+  // a full toLowerCase() lengthens some characters ("İ" becomes two), and the
+  // slices below would then land in the wrong place.
+  const lower = html.replace(/[A-Z]+/g, (run) => run.toLowerCase());
+  const blocks: string[] = [];
+  let from = 0;
+  while (blocks.length < MAX_JSON_LD_BLOCKS) {
+    const open = lower.indexOf("<script", from);
+    if (open === -1) break;
+    const tagEnd = lower.indexOf(">", open);
+    if (tagEnd === -1) break;
+    const close = lower.indexOf("</script", tagEnd);
+    if (close === -1) break;
+    from = close + "</script".length;
+    const type = attribute(html.slice(open, tagEnd + 1), "type");
+    if ((type ?? "").trim().toLowerCase() !== "application/ld+json") continue;
+    const body = html.slice(tagEnd + 1, close).trim();
+    if (body && body.length <= MAX_JSON_LD_CHARS) blocks.push(body);
+  }
+  return blocks;
+}
+
+// Every `image` in a JSON-LD tree: a URL string, an ImageObject (contentUrl,
+// else url), or an array of either — at any depth, since a product usually sits
+// inside an @graph or an offer.
+function collectJsonLdImages(node: unknown, out: string[], budget: { nodes: number }, depth: number): void {
+  if (out.length >= MAX_JSON_LD_CANDIDATES || budget.nodes <= 0 || depth > MAX_JSON_LD_DEPTH) return;
+  if (!node || typeof node !== "object") return;
+  budget.nodes -= 1;
+  if (Array.isArray(node)) {
+    for (const entry of node) {
+      if (out.length >= MAX_JSON_LD_CANDIDATES || budget.nodes <= 0) return;
+      collectJsonLdImages(entry, out, budget, depth + 1);
+    }
+    return;
+  }
+  const record = node as Record<string, unknown>;
+  const take = (value: unknown) => {
+    if (out.length >= MAX_JSON_LD_CANDIDATES) return;
+    if (typeof value === "string") {
+      out.push(value);
+    } else if (value && typeof value === "object" && !Array.isArray(value)) {
+      const image = value as Record<string, unknown>;
+      if (typeof image.contentUrl === "string") out.push(image.contentUrl);
+      else if (typeof image.url === "string") out.push(image.url);
+    }
+  };
+  if (Array.isArray(record.image)) {
+    for (const entry of record.image) {
+      if (out.length >= MAX_JSON_LD_CANDIDATES) break;
+      take(entry);
+    }
+  } else {
+    take(record.image);
+  }
+  for (const key of Object.keys(record)) {
+    if (out.length >= MAX_JSON_LD_CANDIDATES || budget.nodes <= 0) return;
+    if (key !== "image") collectJsonLdImages(record[key], out, budget, depth + 1);
+  }
 }
 
 // A reference photo below this on either edge is too small to hold up as a

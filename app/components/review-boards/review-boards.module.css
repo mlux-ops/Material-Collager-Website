@@ -54,8 +54,8 @@
    the way to switch projects) — only the cap and the outer gutters go. */
 .shellWide {
   max-width: none;
-  padding-left: 6px;
-  padding-right: 6px;
+  padding-left: 18px;
+  padding-right: 18px;
 }
 
 /* --- Projects rail ------------------------------------------------------ */
@@ -124,7 +124,9 @@
   text-align: left;
   cursor: pointer;
   color: var(--ink);
-  transition: background 140ms ease;
+  transition:
+    background-color var(--duration-quick, 150ms) var(--ease-smooth-out, ease-out),
+    color var(--duration-quick, 150ms) var(--ease-smooth-out, ease-out);
 }
 
 .projectButton:hover {
@@ -195,15 +197,23 @@
 .input {
   width: 100%;
   min-height: 34px;
-  padding: 6px 7px;
+  padding: 6px 8px;
   border: 1px solid var(--line);
+  border-radius: 0;
   background: var(--surface-quiet);
   color: var(--ink);
   font-size: 11px;
+  transition:
+    border-color var(--duration-quick, 150ms) var(--ease-smooth-out, ease-out),
+    background-color var(--duration-quick, 150ms) var(--ease-smooth-out, ease-out);
+}
+
+.input:hover:not(:disabled) {
+  border-color: var(--line-strong);
 }
 
 .input:focus {
-  border-color: var(--line-strong);
+  border-color: var(--ink);
   background: var(--surface);
 }
 
@@ -226,11 +236,14 @@
   background: var(--surface-quiet);
   color: var(--ink);
   cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease;
+  transition:
+    background-color var(--duration-quick, 150ms) var(--ease-smooth-out, ease-out),
+    border-color var(--duration-quick, 150ms) var(--ease-smooth-out, ease-out),
+    color var(--duration-quick, 150ms) var(--ease-smooth-out, ease-out);
 }
 
 .chip:hover {
-  border-color: var(--line-strong);
+  border-color: var(--ink);
 }
 
 .chip[aria-pressed="true"] {
@@ -268,28 +281,41 @@
 .secondary,
 .quiet {
   min-height: 30px;
-  padding: 5px 9px;
+  padding: 5px 10px;
   cursor: pointer;
   border: 1px solid transparent;
+  transition:
+    background-color var(--duration-quick, 150ms) var(--ease-smooth-out, ease-out),
+    border-color var(--duration-quick, 150ms) var(--ease-smooth-out, ease-out),
+    color var(--duration-quick, 150ms) var(--ease-smooth-out, ease-out),
+    opacity var(--duration-quick, 150ms) var(--ease-smooth-out, ease-out);
 }
 
 .primary {
   background: var(--ink);
+  border-color: var(--ink);
   color: var(--surface);
 }
 
-.primary:hover:not(:disabled) {
-  background: var(--accent-dark);
+@media (hover: hover) {
+  .primary:hover:not(:disabled) {
+    background: #1f1f1f;
+    border-color: #1f1f1f;
+  }
 }
 
 .secondary {
-  background: var(--surface-quiet);
-  border-color: var(--line);
+  background: var(--surface);
+  border-color: var(--ink);
   color: var(--ink);
 }
 
-.secondary:hover:not(:disabled) {
-  border-color: var(--line-strong);
+@media (hover: hover) {
+  .secondary:hover:not(:disabled) {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: var(--surface);
+  }
 }
 
 .quiet {
@@ -564,6 +590,42 @@
   line-height: 1.6;
 }
 
+.emptyStage {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  padding: 44px 36px;
+  min-height: 300px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+}
+
+.emptyStageKicker {
+  margin: 0;
+  font-size: 8.4px;
+  font-weight: 500;
+  letter-spacing: 0.1575px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.emptyStageTitle {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--ink);
+}
+
+.emptyStageBody {
+  margin: 0;
+  max-width: 54ch;
+  font-size: 10px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
 .visuallyHidden {
   position: absolute;
   width: 1px;
@@ -607,11 +669,28 @@
 
 @media (prefers-reduced-motion: reduce) {
   .projectButton,
+  .input,
   .chip,
   .primary,
-  .secondary {
+  .secondary,
+  .quiet,
+  .photoPick,
+  .photoAction,
+  .candidateButton {
     transition: none;
   }
+}
+
+:global(html[data-reduce-motion="1"]) .projectButton,
+:global(html[data-reduce-motion="1"]) .input,
+:global(html[data-reduce-motion="1"]) .chip,
+:global(html[data-reduce-motion="1"]) .primary,
+:global(html[data-reduce-motion="1"]) .secondary,
+:global(html[data-reduce-motion="1"]) .quiet,
+:global(html[data-reduce-motion="1"]) .photoPick,
+:global(html[data-reduce-motion="1"]) .photoAction,
+:global(html[data-reduce-motion="1"]) .candidateButton {
+  transition: none;
 }
 
 /* --- Reference photos --------------------------------------------------- */
@@ -714,8 +793,11 @@
   color: var(--surface);
 }
 
+/* Wraps inside its cell: a render cell carries five actions (View, Open,
+   Save, Approve, Delete) in a column as narrow as 124px. */
 .photoActions {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
 }
 
@@ -872,39 +954,58 @@
   outline: none;
 }
 
-.builtBoardMosaic {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 1px;
-  aspect-ratio: 1;
+.cardMosaicFrame {
+  display: block;
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  flex-shrink: 0;
   /* clip, not hidden, so the photos' scroll-driven print-in (effects.css
      .mc-print-in) binds to the page scroller, not this box. */
-  overflow: hidden;
+  overflow: clip;
+  background: var(--line);
+}
+
+.builtBoardMosaic {
+  display: grid;
+  position: absolute;
+  inset: 0;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 1px;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
   overflow: clip;
   background: var(--line);
 }
 
 .builtBoardMosaic[data-count="2"] {
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
 }
 
 .builtBoardMosaic[data-count="3"],
 .builtBoardMosaic[data-count="4"] {
-  grid-template-columns: repeat(2, 1fr);
-  grid-template-rows: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
 }
 
 .builtBoardMosaic[data-count="5"],
 .builtBoardMosaic[data-count="6"] {
-  grid-template-columns: repeat(3, 1fr);
-  grid-template-rows: repeat(2, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
 }
 
 .builtBoardMosaic img {
   display: block;
   width: 100%;
   height: 100%;
+  min-width: 0;
+  min-height: 0;
   object-fit: cover;
+  background: var(--surface);
 }
 
 .builtBoardCaption {
@@ -946,7 +1047,7 @@
 
 .workflowGrid {
   display: grid;
-  grid-template-columns: minmax(170px, 210px) minmax(220px, 1fr) minmax(300px, 420px);
+  grid-template-columns: minmax(185px, 230px) minmax(300px, 1.35fr) minmax(270px, 380px);
   gap: 0;
   height: 100%;
   min-height: 0;
@@ -1069,6 +1170,7 @@
   min-height: 46px;
   padding: 6px 7px;
   border: 1px solid var(--line);
+  border-radius: 0;
   background: var(--surface-quiet);
   color: var(--ink);
   font-size: 11px;
@@ -1087,6 +1189,7 @@
   min-height: 26px;
   padding: 3px 6px;
   border: 1px solid var(--line);
+  border-radius: 0;
   background: var(--surface-quiet);
   color: var(--ink);
   font-size: 11px;
@@ -1103,6 +1206,7 @@
   min-height: 26px;
   padding: 4px 7px;
   border: 1px solid var(--line);
+  border-radius: 0;
   background: var(--surface-quiet);
   color: var(--ink);
   font-size: 10px;
@@ -1211,7 +1315,7 @@
   position: fixed;
   inset: 0 auto 0 0;
   margin: 0;
-  width: 75vw;
+  width: min(1280px, 88vw);
   max-width: none;
   height: 100dvh;
   max-height: 100dvh;
@@ -1254,9 +1358,10 @@
 
 .drawerHead {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px 12px;
   padding: 14px 16px;
   border-bottom: 1px solid var(--line);
   flex: 0 0 auto;
@@ -1270,7 +1375,9 @@
 
 .drawerHeadActions {
   display: flex;
-  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  flex: 0 1 auto;
   gap: 6px;
 }
 
@@ -1326,8 +1433,20 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 34px;
-  align-self: end;
+  min-height: 28px;
+  align-self: flex-start;
+  cursor: pointer;
+}
+
+.checkboxRow input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  flex: 0 0 14px;
+  border-radius: 0;
+  accent-color: var(--ink);
   cursor: pointer;
 }
 
@@ -1344,4 +1463,1359 @@
   .dialogFields {
     grid-template-columns: 1fr;
   }
+}
+
+/* --- Overhauled rail, inline rename, filter bar, unified board grid ----- */
+
+.railCreate {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.fullWidth {
+  width: 100%;
+  text-align: center;
+}
+
+.blankInlineForm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.mainHeadLeft {
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.titleRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.inlineRenameForm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.inlineRenameForm .input {
+  width: auto;
+  min-width: 220px;
+  flex: 1 1 220px;
+}
+
+.dangerButton {
+  min-height: 30px;
+  padding: 5px 10px;
+  cursor: pointer;
+  border: 1px solid var(--danger);
+  background: var(--danger);
+  color: var(--surface);
+  font-size: 8.4px;
+  font-weight: 500;
+  letter-spacing: 0.1575px;
+  text-transform: uppercase;
+}
+
+.dangerButton:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.boardHeadTools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.filterBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 4px;
+}
+
+.filterSearch {
+  flex: 1 1 220px;
+  max-width: 340px;
+}
+
+.filterChips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.filterFieldHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.inlineLink {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 8.4px;
+  font-weight: 500;
+  letter-spacing: 0.1575px;
+  text-transform: uppercase;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.inlineLink:hover {
+  color: var(--ink);
+}
+
+/* Unified Boards grid: scannable cards for every board (ready, in progress, or empty) */
+.unifiedBoardGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
+  gap: 10px;
+  align-items: stretch;
+}
+
+.unifiedCard {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: clip;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  transition: border-color var(--duration-quick, 150ms) var(--ease-smooth-out, ease-out);
+}
+
+.unifiedCard:hover {
+  border-color: var(--ink);
+}
+
+.unifiedCardTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-quiet);
+}
+
+.unifiedStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 8.4px;
+  font-weight: 500;
+  letter-spacing: 0.1575px;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+
+.dotInline {
+  margin-top: 0;
+  flex: 0 0 auto;
+}
+
+.cardHideButton {
+  padding: 2px 5px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 8.4px;
+  font-weight: 500;
+  letter-spacing: 0.1575px;
+  text-transform: uppercase;
+}
+
+.cardHideButton:hover:not(:disabled) {
+  color: var(--danger);
+}
+
+/* A <button>: the global button rule centres its content (align-items and
+   justify-content: center), which would shrink the footer to its text and
+   float it mid-card. Stretched and top-aligned here instead. */
+.unifiedCardBody {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  color: var(--ink);
+}
+
+.unifiedCardBody:focus-visible {
+  outline: 1px solid var(--ink);
+  outline-offset: -1px;
+}
+
+.cardTextPreview {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  aspect-ratio: 4 / 3;
+  width: 100%;
+  padding: 10px;
+  background: var(--surface-quiet);
+  overflow: hidden;
+}
+
+.cardPreviewItems {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.cardPreviewLine {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 10px;
+  line-height: 1.3;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cardPreviewSlot {
+  font-family: var(--font-mono);
+  font-size: 8.4px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.cardPreviewMore {
+  margin-top: 2px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.cardEmptyPreview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 4 / 3;
+  width: 100%;
+  padding: 14px;
+  background: var(--surface-soft);
+  text-align: center;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.unifiedCardFoot {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 10px 10px;
+  border-top: 1px solid var(--line);
+  margin-top: auto;
+}
+
+.unifiedCardTitle {
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.3;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.unifiedCardMeta {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.unfilledInlineRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gapGroupHeadRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* --- Unified BoardDrawer & BoardWorkflow internals ---------------------- */
+
+.drawerTitleGroup {
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.readinessBox {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-quiet);
+}
+
+.readinessLine {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.readinessLine .dot {
+  margin-top: 0;
+}
+
+.drawerPaneHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.drawerSlotList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.drawerSlotCard {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.drawerSlotCard:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.drawerSlotTop {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+
+.drawerSlotHeading {
+  min-width: 0;
+}
+
+.unfilledSection {
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.unfilledList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.unfilledRow {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface-quiet);
+}
+
+.unfilledInfo {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr);
+  gap: 9px;
+  align-items: start;
+}
+
+.unfilledActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.unfilledActions > select {
+  flex: 1 1 170px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* --- Smartsheet staging modal & EditRowDialog --------------------------- */
+
+.importDialog {
+  width: min(980px, calc(100vw - 32px));
+  max-height: calc(100dvh - 40px);
+}
+
+.importDialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.importWrap {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: calc(100dvh - 40px);
+}
+
+.importHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line);
+  flex: 0 0 auto;
+}
+
+.importSheetBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-quiet);
+  flex: 0 0 auto;
+}
+
+.importSheetInput {
+  flex: 1 1 260px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.importGrid {
+  display: grid;
+  grid-template-columns: minmax(250px, 340px) minmax(0, 1fr);
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.importFilters {
+  padding: 14px 18px;
+  border-right: 1px solid var(--line);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.importProposals {
+  padding: 14px 18px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.importProposalHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.importQuickActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.proposalList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.proposalItem {
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.proposalLabel {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+
+.proposalLabel input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  min-height: 0;
+  padding: 0;
+  margin: 2px 0 0;
+  flex: 0 0 14px;
+  border-radius: 0;
+  accent-color: var(--ink);
+  cursor: pointer;
+}
+
+.proposalBody {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.proposalTop {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.proposalTitle {
+  font-size: 11px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.proposalCount {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.proposalItems {
+  font-size: 10px;
+  color: var(--muted);
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.proposalItemsEmpty {
+  font-size: 10px;
+  color: var(--muted);
+  font-style: italic;
+}
+
+.importEmpty {
+  padding: 28px 18px;
+}
+
+.importFoot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-quiet);
+  flex: 0 0 auto;
+}
+
+.dialogFootRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+@media (max-width: 780px) {
+  .importGrid {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+  }
+
+  .importFilters {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+    overflow-y: visible;
+  }
+
+  .importProposals {
+    overflow-y: visible;
+  }
+}
+
+/* --- Smartsheet browser & Web photo matcher ----------------------------- */
+
+.sheetBrowserHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.sheetBrowserList {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.sheetBrowserItem {
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+/* A <button> holding a name and a meta line: left-aligned, not the global
+   button rule's centring. */
+.sheetBrowserButton {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  color: var(--ink);
+}
+
+.sheetBrowserButton:hover:not(:disabled) {
+  background: var(--surface-quiet);
+}
+
+.sheetBrowserButton:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.sheetBrowserName {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.sheetBrowserMeta {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.candidatesHeaderRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.candidatesHeaderRow .candidatesHead {
+  margin-bottom: 0;
+}
+
+.webMatchList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.webMatchItem {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.webMatchThumb {
+  width: 44px;
+  height: 44px;
+  object-fit: contain;
+  background: var(--surface-quiet);
+  border: 1px solid var(--line);
+  display: block;
+}
+
+.webMatchThumbEmpty {
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line);
+  background: var(--surface-quiet);
+  font-family: var(--font-mono);
+  font-size: 8.4px;
+  color: var(--muted);
+  text-transform: uppercase;
+}
+
+.webMatchBody {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.webMatchTitle {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.webMatchMeta {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.webMatchActions {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* --- CSV upload / paste & interactive column mapper --- */
+
+.csvBar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-quiet);
+}
+
+.csvBarActive {
+  background: var(--surface);
+  outline: 1px solid var(--ink);
+  outline-offset: -1px;
+}
+
+.csvControlsRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.csvDropSummary {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.sheetFallbackCallout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-quiet);
+}
+
+.mapperSection {
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.mapperSummaryBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  background: var(--surface-quiet);
+}
+
+.mapperSummaryText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mapperBody {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 16px;
+  border-top: 1px solid var(--line);
+}
+
+.mapperFieldsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 10px 12px;
+}
+
+.sampleTableWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-x: auto;
+}
+
+.sampleTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sampleTable th,
+.sampleTable td {
+  border: 1px solid var(--line);
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: top;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sampleTable th {
+  background: var(--surface-quiet);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.sampleColSub {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.mapperActionsRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* --- Cross-board Move popover, Swap candidates, & 3-stage render rail --- */
+
+.rowToolsWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.moveRowBox {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface-quiet);
+}
+
+.moveRowBox .select {
+  max-width: 240px;
+}
+
+.unfilledRowWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.unfilledRowWrap:last-child {
+  border-bottom: none;
+}
+
+.unfilledRowWrap > .unfilledRow {
+  padding: 0;
+  border-bottom: none;
+}
+
+.slotCandidatesBox {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.slotCandidateList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.slotCandidateRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  background: var(--surface-quiet);
+}
+
+.slotCandidateInfo {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.slotCandidateName {
+  font-size: 11px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.renderStagesBox {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.renderStageRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.renderStageRow:last-child {
+  border-bottom: none;
+}
+
+.renderStageInfo {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+/* --- Board card top actions & rendered preview --- */
+
+.cardTopActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cardRenderedPreview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  background: var(--surface-quiet);
+  border-bottom: 1px solid var(--line);
+  overflow: hidden;
+}
+
+.cardRenderedPreview img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.gapActionsCluster {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.importFootLeft {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 300px;
+}
+
+.nowrapAction {
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.autofillStrip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px;
+  border: 1px solid var(--line);
+  background: var(--surface-quiet);
+}
+
+.autofillStripText {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+/* --- Overview batch render toolbar & card selection --------------------- */
+
+.batchPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.batchRenderBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 8px 11px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.batchSelectionGroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  min-width: 0;
+}
+
+.batchSelectionCount {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.batchRenderControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.batchSelectField {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.batchSelectLabel {
+  font-size: 8.4px;
+  font-weight: 500;
+  letter-spacing: 0.1575px;
+  text-transform: uppercase;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.batchSelect {
+  width: auto;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 8px;
+  border-radius: 0;
+  background: var(--surface-quiet);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 28px;
+}
+
+.batchBannerError {
+  border-color: var(--danger);
+  background: rgba(154, 57, 47, 0.06);
+}
+
+.batchBannerError .autofillStripText {
+  color: var(--danger);
+}
+
+.cardSelectLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.cardSelectCheckbox {
+  width: 14px;
+  height: 14px;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  flex: 0 0 14px;
+  border-radius: 0;
+  accent-color: var(--ink);
+  cursor: pointer;
+}
+
+.unifiedCard[data-selected="true"] {
+  border-color: var(--ink);
+}
+
+.unifiedCard[data-selected="true"] .unifiedCardTop {
+  background: var(--ink);
+  border-bottom-color: var(--ink);
+  color: var(--surface);
+}
+
+.unifiedCard[data-selected="true"] .unifiedStatus {
+  color: var(--surface);
+}
+
+.unifiedCard[data-selected="true"] .cardSelectCheckbox {
+  accent-color: var(--surface);
+}
+
+.unifiedCard[data-selected="true"] .dotFilled {
+  background: var(--surface);
+}
+
+.unifiedCard[data-selected="true"] .cardHideButton {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.unifiedCard[data-selected="true"] .cardHideButton:hover:not(:disabled) {
+  color: var(--surface);
+}
+
+.cardPreviewWrap {
+  display: block;
+  position: relative;
+  width: 100%;
+  flex-shrink: 0;
+}
+
+.cardRenderingOverlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.78);
+  pointer-events: none;
+}
+
+.cardRenderingBar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 40%;
+  height: 2px;
+  background: var(--ink);
+  animation: batchRenderSweep 1.15s ease-in-out infinite;
+}
+
+.cardRenderingTag {
+  padding: 4px 8px;
+  border: 1px solid var(--ink);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 8.4px;
+  font-weight: 500;
+  letter-spacing: 0.1575px;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes batchRenderSweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+@media (max-width: 620px) {
+  .batchRenderBar {
+    padding: 8px 9px;
+  }
+
+  .batchRenderControls {
+    width: 100%;
+  }
+
+  .batchSelectField {
+    flex: 1 1 130px;
+    justify-content: space-between;
+  }
+
+  .batchSelect {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .batchActionButton {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .unifiedCard {
+    transition: none;
+  }
+
+  .cardRenderingBar {
+    animation: none;
+    width: 100%;
+  }
+}
+
+:global(html[data-reduce-motion="1"]) .unifiedCard {
+  transition: none;
+}
+
+:global(html[data-reduce-motion="1"]) .cardRenderingBar {
+  animation: none;
+  width: 100%;
+}
+
+/* --- Confirmation before paid work --------------------------------------- */
+
+/* The step between choosing a paid action and sending it: what will be sent,
+   what it may cost, and a button of its own. */
+.confirmPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 11px;
+  border: 1px solid var(--ink);
+  background: var(--surface);
+}
+
+.confirmPanelTitle {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+/* A card's failed render, or why its batch render failed, stated in words. */
+.cardStateNote {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.45;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+/* A render with no image (still in progress, or failed) in the drawer's strip:
+   the footprint of a render's picture, with words instead of pixels. */
+.renderPlaceholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  aspect-ratio: 3 / 2;
+  padding: 8px;
+  border: 1px dashed var(--line);
+  background: var(--surface-quiet);
+}
+
+.renderPlaceholderFailed {
+  border-style: solid;
+  border-color: var(--danger);
+}
+
+.renderPlaceholderText {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.45;
+  text-align: center;
+  color: var(--muted);
+}
+
+.renderPlaceholderFailed .renderPlaceholderText {
+  color: var(--danger);
 }

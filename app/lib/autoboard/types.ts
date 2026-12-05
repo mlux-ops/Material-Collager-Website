@@ -151,6 +151,27 @@ export type SubstituteRecord = {
 // and previewBoards' options, so the CLI, which passes none, is unchanged.
 export type SlotPin = { collageType: CollageType; slotId: string };
 
+// An explicitly created or duplicated Kitchen, Bath, or Lighting board scope.
+// Previewed even with no slot filled, and built from a single filled slot (the
+// usual minimum does not apply to it). When `isolateScope` is true its rows
+// stay isolated to custom boards in that (unitType, roomLabel) scope instead
+// of spawning companion boards or feeding unit-wide lighting.
+export type CustomBoardDef = {
+  id: string;
+  unitType: string;
+  roomLabel: string;
+  collageType: CollageType;
+  title?: string;
+  isolateScope?: boolean;
+};
+
+export type SlotCandidateSummary = {
+  rowId: string;
+  itemName: string;
+  sku: string;
+  kind: "alternate" | "substitute";
+};
+
 export type BuildBoardsOptions = {
   resolveImages: ResolveImages;
   imagesPerItem?: number;
@@ -159,4 +180,5 @@ export type BuildBoardsOptions = {
   tileAssignments?: Map<string, TileAssignment>;
   tileIndex?: Map<string, TileEntry>;
   pins?: Map<string, SlotPin>;
+  customBoards?: Iterable<CustomBoardDef>;
 };

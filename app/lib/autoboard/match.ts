@@ -23,6 +23,7 @@ import type {
   BoardItem,
   BuildBoardsOptions,
   CollageType,
+  CustomBoardDef,
   Gaps,
   LibraryRow,
   SlotAssignment,
@@ -81,10 +82,22 @@ const SLOT_RULES: Record<CollageType, Record<string, SlotRule[]>> = {
   kitchen_material_palette: {
     wood: [{ any: [/\bcabinet\b/i, /wood (?:sample|panel)/i] }],
     countertop: [{ any: [/countertop/i, /counter top/i, /quartz/i, /\bslab\b/i] }],
-    faucet: [{ cost: "11 45", any: [/faucet/i, /pot filler/i], none: [/shower/i, /\btub\b/i, /valve/i] }],
-    hardware: [{ cost: "09 00", any: [/\bpull\b/i, /\bknob\b/i, /handle/i] }],
+    faucet: [
+      { cost: "11 45", any: [/faucet/i, /pot filler/i], none: [/shower/i, /\btub\b/i, /valve/i] },
+      { cost: "1145", any: [/faucet/i, /pot filler/i], none: [/shower/i, /\btub\b/i, /valve/i] },
+      { cost: "22", any: [/faucet/i, /pot filler/i], none: [/shower/i, /\btub\b/i, /valve/i] },
+      { blankCostOnly: true, any: [/faucet/i, /pot filler/i], none: [/shower/i, /\btub\b/i, /valve/i] },
+    ],
+    hardware: [
+      { cost: "09 00", any: [/\bpull\b/i, /\bknob\b/i, /handle/i] },
+      { cost: "0900", any: [/\bpull\b/i, /\bknob\b/i, /handle/i] },
+      { cost: "08", any: [/\bcabinet\s+(?:pull|knob|handle)s?\b/i, /\bdrawer\s+(?:pull|knob)s?\b/i] },
+      { cost: "12", any: [/\bcabinet\s+(?:pull|knob|handle)s?\b/i, /\bdrawer\s+(?:pull|knob)s?\b/i] },
+      { blankCostOnly: true, any: [/\bcabinet\s+(?:pull|knob|handle)s?\b/i, /\bdrawer\s+(?:pull|knob)s?\b/i] },
+    ],
     light_fixture: [
       { cost: "26 51", any: [/./] },
+      { cost: "2651", any: [/./] },
       { any: [/pendant/i, /chandelier/i, /sconce/i, /\blight\b/i] },
     ],
     flooring: [{ any: [/floor/i] }],
@@ -104,12 +117,24 @@ const SLOT_RULES: Record<CollageType, Record<string, SlotRule[]>> = {
     dishwasher: [{ any: [/dishwasher/i] }],
   },
   bathroom_fixture_collage: {
-    vanity_faucet: [{ cost: "11 45", any: [/faucet/i, /lavatory/i], none: [/\btub\b/i, /shower/i, /kitchen/i] }],
+    vanity_faucet: [
+      { cost: "11 45", any: [/faucet/i, /lavatory/i], none: [/\btub\b/i, /shower/i, /kitchen/i] },
+      { cost: "1145", any: [/faucet/i, /lavatory/i], none: [/\btub\b/i, /shower/i, /kitchen/i] },
+      { cost: "22", any: [/faucet/i, /lavatory\s+faucet/i, /basin\s+faucet/i], none: [/\btub\b/i, /shower/i, /kitchen/i] },
+      { blankCostOnly: true, any: [/faucet/i], none: [/\btub\b/i, /shower/i, /kitchen/i, /valve/i] },
+    ],
     shower_head: [{ any: [/shower\s?head/i, /showerhead/i, /rain\s?head/i, /raincan/i] }],
     valve_trim: [{ any: [/valve trim/i, /shower trim/i, /trim kit/i, /thermostatic/i, /pressure balance/i, /diverter trim/i] }],
-    cabinet_hardware: [{ cost: "09 00", any: [/\bpull\b/i, /\bknob\b/i] }],
+    cabinet_hardware: [
+      { cost: "09 00", any: [/\bpull\b/i, /\bknob\b/i] },
+      { cost: "0900", any: [/\bpull\b/i, /\bknob\b/i] },
+      { cost: "08", any: [/\bcabinet\s+(?:pull|knob)s?\b/i, /\bdrawer\s+(?:pull|knob)s?\b/i] },
+      { cost: "12", any: [/\bcabinet\s+(?:pull|knob)s?\b/i, /\bdrawer\s+(?:pull|knob)s?\b/i] },
+      { blankCostOnly: true, any: [/\bcabinet\s+(?:pull|knob)s?\b/i, /\bdrawer\s+(?:pull|knob)s?\b/i] },
+    ],
     light_fixture: [
       { cost: "26 51", any: [/./] },
+      { cost: "2651", any: [/./] },
       { any: [/sconce/i, /vanity light/i, /pendant/i, /\blight\b/i] },
     ],
     vanity_wood: [{ any: [/vanity/i], none: [/faucet/i, /light/i, /top/i] }],
@@ -177,22 +202,30 @@ const LIGHT_FIXTURE_EXCLUSIONS = [
 ];
 const LIGHT_FIXTURE_RULES: SlotRule[] = [
   { cost: "26 51", any: [/./], none: LIGHT_FIXTURE_EXCLUSIONS },
+  { cost: "2651", any: [/./], none: LIGHT_FIXTURE_EXCLUSIONS },
   { any: LIGHT_FIXTURE_NAME_PATTERNS, none: LIGHT_FIXTURE_EXCLUSIONS },
 ];
 
 // Tile boards only exist when the room actually specifies a tile scheme.
 const TILE_GATE_SLOTS = ["wall_tile", "floor_tile", "accent_tile"];
 
+// The bath match is wider than it was ("Ensuite", "Guest Bath"), but only ever
+// ADDS boards: every label the narrower match gave boards still matches, to the
+// same types, and normalizeRoomLabel keeps such a label exactly as it was — so
+// no existing board's id moves (see hadEstablishedRoomBoards in source.ts).
 export function boardTypesForRoom(roomLabel: unknown): CollageType[] {
   const lower = normalizeRoomLabel(roomLabel).toLowerCase();
   if (/^kitchen$/.test(lower)) return ["kitchen_material_palette", "appliance_collage"];
-  if (/^(bath\b|primary bath|secondary bath|powder)/.test(lower)) return ["bathroom_fixture_collage", "bathroom_tile_collage"];
+  if (/^(bath\b|primary bath|secondary bath|powder|ensuite\b)/.test(lower) || /\bbath\b/.test(lower)) {
+    return ["bathroom_fixture_collage", "bathroom_tile_collage"];
+  }
   return [];
 }
 
-type SlotRule = { cost?: string; any: RegExp[]; none?: RegExp[] };
+type SlotRule = { cost?: string; blankCostOnly?: boolean; any: RegExp[]; none?: RegExp[] };
 
 function ruleMatches(rule: SlotRule, row: LibraryRow): boolean {
+  if (rule.blankCostOnly && row.costCode.trim() !== "") return false;
   if (rule.cost && !row.costCode.toLowerCase().startsWith(rule.cost.toLowerCase())) return false;
   if (!rule.any.some((pattern) => pattern.test(row.itemName))) return false;
   if (rule.none?.some((pattern) => pattern.test(row.itemName))) return false;
@@ -390,6 +423,29 @@ export function groupRowsByRoom(rows: LibraryRow[]): Map<string, RoomGroup> {
 }
 
 // ---------------------------------------------------------------------------
+// Declared boards (CustomBoardDef): a board a person created or duplicated
+// ---------------------------------------------------------------------------
+
+// The (unit type, room) bucket a declared board belongs to, keyed exactly as
+// groupRowsByRoom keys a room — the raw lowercased pair, for the same reason.
+export function customScopeKey(unitType: string, roomLabel: string): string {
+  return `${unitType.toLowerCase()}::${roomLabel.toLowerCase()}`;
+}
+
+// The rows the automatic boards are built from. A declaration with
+// `isolateScope` keeps its (unit type, room) rows off every automatic board —
+// the room's own boards and the unit-wide lighting boards alike — so they only
+// reach the declared boards for that scope. With no isolated declaration this
+// returns `rows` itself, untouched.
+export function rowsOutsideIsolatedScopes(rows: LibraryRow[], customBoards: CustomBoardDef[]): LibraryRow[] {
+  const isolated = new Set(
+    customBoards.filter((entry) => entry.isolateScope).map((entry) => customScopeKey(entry.unitType, entry.roomLabel)),
+  );
+  if (!isolated.size) return rows;
+  return rows.filter((row) => !isolated.has(customScopeKey(row.unitType, row.roomLabel)));
+}
+
+// ---------------------------------------------------------------------------
 // The lighting board: one per unit type, every light fixture in the unit
 // ---------------------------------------------------------------------------
 
@@ -526,11 +582,22 @@ function enforceReferenceCap(items: BoardItem[], scope: BoardScope, gaps: Gaps):
 // Builds the unit-wide lighting boards and records, in `lightingRowIds`, every
 // row they accounted for — placed, imageless, or held back — so the per-room
 // pass can leave those rows out of its unmapped and skipped-room reports.
+//
+// `customById` holds the boards a person declared (see buildBoards). Only a
+// declaration of a unit's single, untiered board is honoured here: it builds
+// from one imaged fixture instead of `minSlots`, and takes the declared title.
+// That applies to that one unit alone, and never to a unit whose lighting is
+// split into Good/Better/Best boards — a declaration never retitles a tier
+// board or lowers its minimum. (Which fixtures reach the tier boards can still
+// change: an isolated declaration takes its scope's rows out of `rows` before
+// this runs.) Every id considered here, built or not, goes into `attemptedIds`.
 function buildLightingBoards(
   rows: LibraryRow[],
   options: BuildBoardsOptions,
   gaps: Gaps,
   lightingRowIds: Set<string>,
+  customById: Map<string, CustomBoardDef> = new Map(),
+  attemptedIds: Set<string> = new Set(),
 ): Board[] {
   const { resolveImages, imagesPerItem = 1, minSlots = 2, pins } = options;
   const boards: Board[] = [];
@@ -539,6 +606,10 @@ function buildLightingBoards(
     for (const [tierIndex, tier] of tiers.entries()) {
       const scopeLabel = lightingScopeLabel(tier);
       const scope: BoardScope = { unitType: unit.unitType, roomLabel: scopeLabel, collageType: LIGHTING_TYPE };
+      const id = boardIdFor(unit.unitType, scopeLabel, LIGHTING_TYPE);
+      attemptedIds.add(id);
+      const custom = tier === undefined ? customById.get(id) : undefined;
+      const boardMinSlots = custom ? Math.min(minSlots, 1) : minSlots;
       const { fixtures, substitutes } = lightingFixtures(unit.rows, pins, tier);
 
       // A held-back row is the same substitute whichever tier board is being
@@ -596,20 +667,22 @@ function buildLightingBoards(
 
       enforceReferenceCap(items, scope, gaps);
 
-      if (items.length < minSlots) {
+      if (items.length < boardMinSlots) {
         if (items.length) {
-          gaps.skippedBoards.push({ ...scope, reason: `only ${items.length} slot(s) filled; minimum is ${minSlots}` });
+          gaps.skippedBoards.push({ ...scope, reason: `only ${items.length} slot(s) filled; minimum is ${boardMinSlots}` });
         }
         continue;
       }
 
       boards.push({
-        id: boardIdFor(unit.unitType, scopeLabel, LIGHTING_TYPE),
+        id,
         unitType: unit.unitType,
         roomLabel: scopeLabel,
         collageType: LIGHTING_TYPE,
         kindLabel: BOARD_KIND_LABELS[LIGHTING_TYPE],
-        title: `${unit.unitType} ${BOARD_KIND_LABELS[LIGHTING_TYPE]}${tier ? ` — ${LIGHTING_TIER_LABELS[tier]}` : ""}`,
+        title:
+          custom?.title?.trim() ||
+          `${unit.unitType} ${BOARD_KIND_LABELS[LIGHTING_TYPE]}${tier ? ` — ${LIGHTING_TIER_LABELS[tier]}` : ""}`,
         items,
       });
     }
@@ -634,15 +707,259 @@ export function buildBoards(rows: LibraryRow[], options: BuildBoardsOptions): { 
     tileAssignments = new Map(),
     tileIndex = new Map(),
     pins,
+    // Boards a person declared: created with "+ New Board" or duplicated as an
+    // alternate scheme. The CLI passes none, and with none every pass below
+    // runs exactly as it did before declared boards existed.
+    customBoards,
   } = options;
 
-  const roomGroups = groupRowsByRoom(rows);
+  const customList = customBoards ? [...customBoards] : [];
+  const customById = new Map(customList.map((entry) => [entry.id, entry]));
+  const autoRows = rowsOutsideIsolatedScopes(rows, customList);
+
+  const roomGroups = groupRowsByRoom(autoRows);
 
   // The unit-wide lighting boards go first, so the room pass below knows which
   // rows they already account for: a living-room chandelier is on the unit's
   // lighting board, not an item stranded in a room no board type maps to.
   const lightingRowIds = new Set<string>();
-  const boards: Board[] = buildLightingBoards(rows, options, gaps, lightingRowIds);
+  // Every board id the passes below consider, built or not, so the declared-
+  // board pass at the end never builds one of them a second time (and so never
+  // reports its conflicts, substitutes and gaps twice).
+  const attemptedIds = new Set<string>();
+  const boards: Board[] = buildLightingBoards(autoRows, options, gaps, lightingRowIds, customById, attemptedIds);
+
+  // One room board. A declared board (`custom`) skips the tile gate, builds
+  // from a single filled slot, and takes the declared title; otherwise this is
+  // the room board exactly as it has always been built.
+  function buildSingleRoomBoard(
+    unitType: string,
+    roomLabel: string,
+    collageType: CollageType,
+    scopeRows: LibraryRow[],
+    mappedRowIds: Set<string>,
+    heldBackRowIds: Set<string>,
+    custom?: CustomBoardDef,
+  ): Board | null {
+    const { filled, conflicts, substitutes } = assignSlots(scopeRows, collageType, pins);
+    gaps.slotConflicts.push(...conflicts.map((conflict) => ({ ...conflict, unitType, roomLabel })));
+    gaps.substituteCandidates?.push(...substitutes.map((substitute) => ({ ...substitute, unitType, roomLabel })));
+    for (const substitute of substitutes) heldBackRowIds.add(substitute.rowId);
+
+    if (collageType === "bathroom_tile_collage" && !custom) {
+      const tileSlots = filled.filter((slot) => TILE_GATE_SLOTS.includes(slot.preset.id)).length;
+      if (tileSlots < TILE_GATE_SLOTS.length) {
+        if (filled.length) {
+          gaps.skippedBoards.push({
+            unitType,
+            roomLabel,
+            collageType,
+            reason: `tile board needs all of [${TILE_GATE_SLOTS.join(", ")}]; found ${tileSlots}`,
+          });
+        }
+        return null;
+      }
+    }
+
+    const items: BoardItem[] = [];
+    for (const slot of filled) {
+      mappedRowIds.add(slot.row.rowId);
+      const images = resolveImages(slot.row.rowId, slot.row.sku).slice(0, Math.max(1, imagesPerItem));
+      if (!images.length) {
+        gaps.imagelessItems.push({
+          unitType,
+          roomLabel,
+          collageType,
+          slotId: slot.preset.id,
+          rowId: slot.row.rowId,
+          itemName: slot.row.itemName,
+          sku: slot.row.sku,
+        });
+        continue;
+      }
+      const { name, tier } = extractTier(slot.row.itemName);
+      const item: BoardItem = {
+        slotId: slot.preset.id,
+        role: slot.preset.role,
+        // CollageItemInput types `required` as optional; every ITEM_PRESETS
+        // entry sets it. The assertion is erased at runtime, so this writes
+        // the preset's own value unchanged — `?? false` would not.
+        required: slot.preset.required!,
+        rowId: slot.row.rowId,
+        sku: slot.row.sku,
+        brand: extractBrand(name),
+        name,
+        notes: slot.row.qty > 1 ? `quantity ${slot.row.qty}` : "",
+        images,
+      };
+      if (tier) item.tier = tier;
+      items.push(item);
+    }
+
+    if (collageType === "bathroom_fixture_collage") {
+      const assignment = tileAssignments.get(roomKey(unitType, roomLabel));
+      for (const [slotId, codeField] of [["main_tile", "mainTile"], ["accent_tile", "accentTile"]] as const) {
+        const preset = (ITEM_PRESETS[collageType] ?? []).find((entry) => entry.id === slotId);
+        if (!preset) continue;
+        // A library that carries its tiles as real rows (see
+        // scripts/autoboard/projects/) has already filled this slot through
+        // assignSlots; adding the assignment's tile on top would put two
+        // items on the same slot id and the app's validator rejects that.
+        if (items.some((item) => item.slotId === slotId)) continue;
+        const code = assignment?.[codeField];
+        // No push here for a missing assignment — the generic unfilled-slot
+        // loop below already reports every preset absent from `items`,
+        // required or not (see e.g. light_fixture), so adding one here
+        // would just duplicate that line with different wording.
+        if (!code) continue;
+        const tile = resolveTileCode(tileIndex, code);
+        if (!tile) {
+          gaps.imagelessItems.push({
+            unitType,
+            roomLabel,
+            collageType,
+            slotId,
+            rowId: null,
+            itemName: `tile code "${code}"`,
+            sku: code,
+          });
+          continue;
+        }
+        items.push({
+          slotId,
+          role: preset.role,
+          required: preset.required!,
+          rowId: null,
+          sku: tile.code,
+          brand: "Elm Surfaces",
+          name: tile.materialName,
+          notes: "",
+          // Bookkeeping for the human reviewer, not a model-facing instruction —
+          // kept off item.notes so it never reaches buildGenerationPrompt (see
+          // variants.mjs boardPayload, which sends only notes).
+          provenance:
+            "Wieland Selections Book v4 tile schedule — approved direction, quote-pending (release status HOLD). See scripts/autoboard/tile-assignments.json.",
+          images: [tile.filePath],
+        });
+      }
+    }
+
+    enforceReferenceCap(items, { unitType, roomLabel, collageType }, gaps);
+
+    const presets = ITEM_PRESETS[collageType] ?? [];
+    const filledIds = new Set(items.map((item) => item.slotId));
+    for (const preset of presets) {
+      if (!filledIds.has(preset.id)) {
+        gaps.unfilledSlots.push({
+          unitType,
+          roomLabel,
+          collageType,
+          slotId: preset.id,
+          reason: "no library item matched this slot",
+        });
+      }
+    }
+
+    const boardMinSlots = custom ? Math.min(minSlots, 1) : minSlots;
+    if (items.length < boardMinSlots) {
+      if (items.length) {
+        gaps.skippedBoards.push({
+          unitType,
+          roomLabel,
+          collageType,
+          reason: `only ${items.length} slot(s) filled; minimum is ${boardMinSlots}`,
+        });
+      }
+      return null;
+    }
+
+    return {
+      id: boardIdFor(unitType, roomLabel, collageType),
+      unitType,
+      roomLabel,
+      collageType,
+      kindLabel: BOARD_KIND_LABELS[collageType],
+      title: custom?.title?.trim() || `${unitType} ${roomLabel} ${BOARD_KIND_LABELS[collageType]}`,
+      items,
+    };
+  }
+
+  // A declared lighting board that is not one of the unit-wide boards above:
+  // an alternate scheme ("All Rooms — Alt 1"; validateCustomBoard refuses a
+  // real room). It takes every fixture in its own scope, untiered, and builds
+  // from one imaged fixture.
+  function buildScopeLightingBoard(
+    custom: CustomBoardDef,
+    scopeRows: LibraryRow[],
+    mappedRowIds: Set<string>,
+    heldBackRowIds: Set<string>,
+  ): Board | null {
+    const scope: BoardScope = { unitType: custom.unitType, roomLabel: custom.roomLabel, collageType: LIGHTING_TYPE };
+    const { fixtures, substitutes } = lightingFixtures(scopeRows, pins);
+    gaps.substituteCandidates?.push(
+      ...substitutes.map((row) => ({
+        slotId: "light_fixture",
+        collageType: LIGHTING_TYPE,
+        rowId: row.rowId,
+        itemName: row.itemName,
+        sku: row.sku,
+        unitType: custom.unitType,
+        roomLabel: row.roomLabel,
+      })),
+    );
+    for (const row of substitutes) heldBackRowIds.add(row.rowId);
+
+    const items: BoardItem[] = [];
+    for (const fixture of fixtures) {
+      mappedRowIds.add(fixture.row.rowId);
+      const images = resolveImages(fixture.row.rowId, fixture.row.sku).slice(0, Math.max(1, imagesPerItem));
+      if (!images.length) {
+        gaps.imagelessItems.push({
+          unitType: custom.unitType,
+          roomLabel: fixture.row.roomLabel,
+          collageType: LIGHTING_TYPE,
+          slotId: fixture.slotId,
+          rowId: fixture.row.rowId,
+          itemName: fixture.row.itemName,
+          sku: fixture.row.sku,
+        });
+        continue;
+      }
+      const { name, tier: itemTier } = extractTier(fixture.row.itemName);
+      const item: BoardItem = {
+        slotId: fixture.slotId,
+        role: fixture.role,
+        required: true,
+        rowId: fixture.row.rowId,
+        sku: fixture.row.sku,
+        brand: extractBrand(name),
+        name,
+        notes: fixture.row.qty > 1 ? `quantity ${fixture.row.qty}` : "",
+        images,
+      };
+      if (itemTier) item.tier = itemTier;
+      items.push(item);
+    }
+
+    enforceReferenceCap(items, scope, gaps);
+
+    const boardMinSlots = Math.min(minSlots, 1);
+    if (items.length < boardMinSlots) return null;
+
+    const defaultTitle =
+      custom.roomLabel === LIGHTING_SCOPE_LABEL
+        ? `${custom.unitType} ${BOARD_KIND_LABELS[LIGHTING_TYPE]}`
+        : `${custom.unitType} ${custom.roomLabel} ${BOARD_KIND_LABELS[LIGHTING_TYPE]}`;
+    return {
+      id: custom.id,
+      unitType: custom.unitType,
+      roomLabel: custom.roomLabel,
+      collageType: LIGHTING_TYPE,
+      kindLabel: BOARD_KIND_LABELS[LIGHTING_TYPE],
+      title: custom.title?.trim() || defaultTitle,
+      items,
+    };
+  }
 
   for (const group of roomGroups.values()) {
     const boardTypes = boardTypesForRoom(group.roomLabel);
@@ -665,150 +982,18 @@ export function buildBoards(rows: LibraryRow[], options: BuildBoardsOptions): { 
     // it alone and no row appears in two sections of gaps.md.
     const heldBackRowIds = new Set<string>();
     for (const collageType of boardTypes) {
-      const { filled, conflicts, substitutes } = assignSlots(group.rows, collageType, pins);
-      gaps.slotConflicts.push(
-        ...conflicts.map((conflict) => ({ ...conflict, unitType: group.unitType, roomLabel: group.roomLabel })),
-      );
-      gaps.substituteCandidates?.push(
-        ...substitutes.map((substitute) => ({ ...substitute, unitType: group.unitType, roomLabel: group.roomLabel })),
-      );
-      for (const substitute of substitutes) heldBackRowIds.add(substitute.rowId);
-
-      if (collageType === "bathroom_tile_collage") {
-        const tileSlots = filled.filter((slot) => TILE_GATE_SLOTS.includes(slot.preset.id)).length;
-        if (tileSlots < TILE_GATE_SLOTS.length) {
-          if (filled.length) {
-            gaps.skippedBoards.push({
-              unitType: group.unitType,
-              roomLabel: group.roomLabel,
-              collageType,
-              reason: `tile board needs all of [${TILE_GATE_SLOTS.join(", ")}]; found ${tileSlots}`,
-            });
-          }
-          continue;
-        }
-      }
-
-      const items: BoardItem[] = [];
-      for (const slot of filled) {
-        mappedRowIds.add(slot.row.rowId);
-        const images = resolveImages(slot.row.rowId, slot.row.sku).slice(0, Math.max(1, imagesPerItem));
-        if (!images.length) {
-          gaps.imagelessItems.push({
-            unitType: group.unitType,
-            roomLabel: group.roomLabel,
-            collageType,
-            slotId: slot.preset.id,
-            rowId: slot.row.rowId,
-            itemName: slot.row.itemName,
-            sku: slot.row.sku,
-          });
-          continue;
-        }
-        const { name, tier } = extractTier(slot.row.itemName);
-        const item: BoardItem = {
-          slotId: slot.preset.id,
-          role: slot.preset.role,
-          // CollageItemInput types `required` as optional; every ITEM_PRESETS
-          // entry sets it. The assertion is erased at runtime, so this writes
-          // the preset's own value unchanged — `?? false` would not.
-          required: slot.preset.required!,
-          rowId: slot.row.rowId,
-          sku: slot.row.sku,
-          brand: extractBrand(name),
-          name,
-          notes: slot.row.qty > 1 ? `quantity ${slot.row.qty}` : "",
-          images,
-        };
-        if (tier) item.tier = tier;
-        items.push(item);
-      }
-
-      if (collageType === "bathroom_fixture_collage") {
-        const assignment = tileAssignments.get(roomKey(group.unitType, group.roomLabel));
-        for (const [slotId, codeField] of [["main_tile", "mainTile"], ["accent_tile", "accentTile"]] as const) {
-          const preset = (ITEM_PRESETS[collageType] ?? []).find((entry) => entry.id === slotId);
-          if (!preset) continue;
-          // A library that carries its tiles as real rows (see
-          // scripts/autoboard/projects/) has already filled this slot through
-          // assignSlots; adding the assignment's tile on top would put two
-          // items on the same slot id and the app's validator rejects that.
-          if (items.some((item) => item.slotId === slotId)) continue;
-          const code = assignment?.[codeField];
-          // No push here for a missing assignment — the generic unfilled-slot
-          // loop below already reports every preset absent from `items`,
-          // required or not (see e.g. light_fixture), so adding one here
-          // would just duplicate that line with different wording.
-          if (!code) continue;
-          const tile = resolveTileCode(tileIndex, code);
-          if (!tile) {
-            gaps.imagelessItems.push({
-              unitType: group.unitType,
-              roomLabel: group.roomLabel,
-              collageType,
-              slotId,
-              rowId: null,
-              itemName: `tile code "${code}"`,
-              sku: code,
-            });
-            continue;
-          }
-          items.push({
-            slotId,
-            role: preset.role,
-            required: preset.required!,
-            rowId: null,
-            sku: tile.code,
-            brand: "Elm Surfaces",
-            name: tile.materialName,
-            notes: "",
-            // Bookkeeping for the human reviewer, not a model-facing instruction —
-            // kept off item.notes so it never reaches buildGenerationPrompt (see
-            // variants.mjs boardPayload, which sends only notes).
-            provenance:
-              "Wieland Selections Book v4 tile schedule — approved direction, quote-pending (release status HOLD). See scripts/autoboard/tile-assignments.json.",
-            images: [tile.filePath],
-          });
-        }
-      }
-
-      enforceReferenceCap(items, { unitType: group.unitType, roomLabel: group.roomLabel, collageType }, gaps);
-
-      const presets = ITEM_PRESETS[collageType] ?? [];
-      const filledIds = new Set(items.map((item) => item.slotId));
-      for (const preset of presets) {
-        if (!filledIds.has(preset.id)) {
-          gaps.unfilledSlots.push({
-            unitType: group.unitType,
-            roomLabel: group.roomLabel,
-            collageType,
-            slotId: preset.id,
-            reason: "no library item matched this slot",
-          });
-        }
-      }
-
-      if (items.length < minSlots) {
-        if (items.length) {
-          gaps.skippedBoards.push({
-            unitType: group.unitType,
-            roomLabel: group.roomLabel,
-            collageType,
-            reason: `only ${items.length} slot(s) filled; minimum is ${minSlots}`,
-          });
-        }
-        continue;
-      }
-
-      boards.push({
-        id: boardIdFor(group.unitType, group.roomLabel, collageType),
-        unitType: group.unitType,
-        roomLabel: group.roomLabel,
+      const id = boardIdFor(group.unitType, group.roomLabel, collageType);
+      attemptedIds.add(id);
+      const built = buildSingleRoomBoard(
+        group.unitType,
+        group.roomLabel,
         collageType,
-        kindLabel: BOARD_KIND_LABELS[collageType],
-        title: `${group.unitType} ${group.roomLabel} ${BOARD_KIND_LABELS[collageType]}`,
-        items,
-      });
+        group.rows,
+        mappedRowIds,
+        heldBackRowIds,
+        customById.get(id),
+      );
+      if (built) boards.push(built);
     }
 
     for (const row of group.rows) {
@@ -825,8 +1010,92 @@ export function buildBoards(rows: LibraryRow[], options: BuildBoardsOptions): { 
     }
   }
 
+  // Declared boards the passes above never reached: a board for a scope with
+  // no rows yet (a fresh "+ New Board"), or an isolated alternate scheme whose
+  // rows were kept off the automatic boards. A scope's boards share one
+  // mapped/held-back set, exactly as one room's boards do above, so a row
+  // placed on either is not reported unmapped by the other.
+  for (const scope of pendingCustomScopes(customList, attemptedIds, autoRows).values()) {
+    const scopeRows = rows.filter((row) => customScopeKey(row.unitType, row.roomLabel) === scope.key);
+    const mappedRowIds = new Set<string>();
+    const heldBackRowIds = new Set<string>();
+    for (const custom of scope.customs) {
+      const built =
+        custom.collageType === LIGHTING_TYPE
+          ? buildScopeLightingBoard(custom, scopeRows, mappedRowIds, heldBackRowIds)
+          : buildSingleRoomBoard(custom.unitType, custom.roomLabel, custom.collageType, scopeRows, mappedRowIds, heldBackRowIds, custom);
+      if (built) boards.push(built);
+    }
+    // An isolated scope's rows reach no automatic board, so this is the only
+    // place a row of theirs that no declared board placed can be reported.
+    if (!scope.isolated) continue;
+    for (const row of scopeRows) {
+      if (!mappedRowIds.has(row.rowId) && !heldBackRowIds.has(row.rowId)) {
+        gaps.unmappedItems.push({
+          unitType: scope.unitType,
+          roomLabel: scope.roomLabel,
+          rowId: row.rowId,
+          itemName: row.itemName,
+          sku: row.sku,
+          costCode: row.costCode,
+        });
+      }
+    }
+  }
+
   boards.sort((a, b) => a.id.localeCompare(b.id));
   return { boards, gaps };
+}
+
+export type PendingCustomScope = {
+  key: string;
+  unitType: string;
+  roomLabel: string;
+  isolated: boolean;
+  customs: CustomBoardDef[];
+};
+
+// The declared boards a build or preview still has to make after its automatic
+// passes, grouped by (unit type, room) scope in declaration order. Shared by
+// buildBoards and previewBoards so the two agree on which declared boards
+// exist. Left out:
+// - a board the automatic passes already considered (`attemptedIds`), whether
+//   or not it was built — it has been honoured there;
+// - a repeated id;
+// - the unit's own untiered lighting board (`<unit>-all-rooms-lighting`) when
+//   that unit's lighting is split into Good/Better/Best boards. Those three
+//   ARE its lighting boards; the declaration adds no fourth, untiered one.
+export function pendingCustomScopes(
+  customList: CustomBoardDef[],
+  attemptedIds: Set<string>,
+  autoRows: LibraryRow[],
+): Map<string, PendingCustomScope> {
+  const isolatedKeys = new Set(
+    customList.filter((entry) => entry.isolateScope).map((entry) => customScopeKey(entry.unitType, entry.roomLabel)),
+  );
+  const autoUnits = groupRowsByUnit(autoRows);
+  const seen = new Set<string>();
+  const scopes = new Map<string, PendingCustomScope>();
+  for (const custom of customList) {
+    if (attemptedIds.has(custom.id) || seen.has(custom.id)) continue;
+    seen.add(custom.id);
+    if (custom.collageType === LIGHTING_TYPE && custom.id === boardIdFor(custom.unitType, LIGHTING_SCOPE_LABEL, LIGHTING_TYPE)) {
+      const unitRows = autoUnits.get(custom.unitType.toLowerCase())?.rows ?? [];
+      if (lightingTiersFor(unitRows)[0] !== undefined) continue;
+    }
+    const key = customScopeKey(custom.unitType, custom.roomLabel);
+    if (!scopes.has(key)) {
+      scopes.set(key, {
+        key,
+        unitType: custom.unitType,
+        roomLabel: custom.roomLabel,
+        isolated: isolatedKeys.has(key),
+        customs: [],
+      });
+    }
+    scopes.get(key)!.customs.push(custom);
+  }
+  return scopes;
 }
 
 // Twin-unit room merging: some rooms in one unit type have selections
